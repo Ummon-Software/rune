@@ -37,6 +37,9 @@ pub(super) struct Requests {
     pub xwayland_input: Option<bool>,
     /// The `setup` waker fired.
     pub woken: bool,
+    /// The layer surface stalled (`Stall`): destroy it and make it again.
+    #[cfg_attr(not(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android"))), allow(dead_code))]
+    pub remake_layer: bool,
 }
 
 #[cfg(test)]

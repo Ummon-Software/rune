@@ -89,6 +89,7 @@ impl OverlayCore {
         match made {
             Some(live) => {
                 self.surface.made(live);
+                self.stall.step(StallEvent::Made);
                 // An earlier attempt's failure no longer holds.
                 self.shared.failure.lock().unwrap().take();
                 // The surface was made before the panel was adopted and placed; its display's
