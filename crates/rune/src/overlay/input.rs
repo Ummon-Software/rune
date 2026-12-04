@@ -374,6 +374,15 @@ impl OverlayCore {
             self.backoff_step(crate::window::BackoffEvent::Lapsed);
             self.dirty = true;
         }
+        // Hidden, the layer is gone: the next one made starts fresh (`StallEvent::Made`).
+        let lapsed = if self.presence.drawing() { self.stall.step(StallEvent::Lapsed { now }) } else { crate::machine::Effects::none() };
+        for StallEffect::Remake { waited } in lapsed {
+            // Once a streak: a sleeping output keeps a surface unanswered at every wait.
+            if waited == stall::BASE {
+                eprintln!("rune: overlay {:?}: the compositor answered no frame in {waited:?}; making its layer surface again", self.name);
+            }
+            self.shared.request(|q| q.remake_layer = true);
+        }
     }
 
     /// A frame with no drawable still runs what it would have (updates, poll, due timers)
@@ -446,11 +455,9 @@ impl OverlayCore {
         }
         let options_changed = requests.placement.is_some() || requests.display.is_some();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
-        let recreate_layer = should_recreate_layer(
-            &self.options.display,
-            &requests,
-            matches!(self.surface.live().map(|l| &l.backing), Some(Backing::Layer(_))),
-        );
+        let is_layer = matches!(self.surface.live().map(|l| &l.backing), Some(Backing::Layer(_)));
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        let recreate_layer = should_recreate_layer(&self.options.display, &requests, is_layer) || (is_layer && requests.remake_layer);
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
         let layer_was_visible = self.presence.shown();
         #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]

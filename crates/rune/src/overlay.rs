@@ -65,6 +65,9 @@ mod presence;
 use presence::{Presence, Release};
 mod requests;
 use requests::{Requests, Update, Visibility};
+#[path = "overlay/stall.rs"]
+mod stall;
+use stall::{Stall, StallEffect, StallEvent};
 #[path = "overlay/surface.rs"]
 mod surface;
 #[path = "overlay/xwayland.rs"]
@@ -442,6 +445,8 @@ pub(in crate::overlay) struct OverlayCore {
     /// When to try a frame again that had no drawable, or the next frame of motion with no
     /// display link to pace it, and the waits behind it (`window::Backoff`).
     backoff: crate::window::Backoff,
+    /// How long a Wayland layer surface's frame may wait on an unanswered callback (`Stall`).
+    stall: Stall,
     /// When a hidden retained overlay commits the changes it hasn't yet.
     hidden_pace: crate::window::HiddenPace,
     #[cfg(target_os = "macos")]
@@ -521,6 +526,7 @@ impl OverlayCore {
             #[cfg(target_os = "macos")]
             occlusion_read: false,
             backoff: Default::default(),
+            stall: Default::default(),
             hidden_pace: Default::default(),
             #[cfg(target_os = "macos")]
             frame_wake: None,

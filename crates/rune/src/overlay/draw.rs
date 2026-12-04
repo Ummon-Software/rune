@@ -106,6 +106,7 @@ impl FrameHost for OverlayFrame<'_> {
             retry: self.core.backoff.deadline(),
             missed_this_turn: self.core.turn_frame.missed(),
         };
+        if !gate.prewarm && !gate.awaiting_frame { self.core.stall.step(StallEvent::Answered); }
         match frame::turn(gate, crate::time::now) {
             frame::Turn::Occluded { recheck } => {
                 if recheck {
@@ -117,6 +118,7 @@ impl FrameHost for OverlayFrame<'_> {
             // `wake_due` runs due timers while it backs off.
             frame::Turn::Rest | frame::Turn::BackedOff => return Gate::Skip,
             frame::Turn::AwaitingFrame => {
+                self.core.stall.step(StallEvent::Blocked { now: crate::time::now() });
                 if self.app.rt().has_pending_input() {
                     self.core.commit_at(self.app, crate::time::now());
                 }
@@ -413,7 +415,10 @@ impl FrameHost for OverlayFrame<'_> {
         self.core.quiet.presented_frame(!self.prewarm && self.core.idle && !self.app.has_compositor(), |slot| {
             crate::window::Presented::record_core(slot, rt, &live.config, false);
         });
-        if !self.prewarm { self.core.backoff.step(crate::window::BackoffEvent::Presented); }
+        if !self.prewarm {
+            self.core.backoff.step(crate::window::BackoffEvent::Presented);
+            self.core.stall.step(StallEvent::Presented);
+        }
         // The display link wakes this overlay, never ControlFlow::Poll. Without one (it can't
         // be made while the displays sleep, or didn't start), a timer paces its motion.
         #[cfg(target_os = "macos")]
@@ -438,7 +443,10 @@ impl FrameHost for OverlayFrame<'_> {
         {
             let _ = submitted;
             if !self.prewarm { self.core.meter.set_pacing(self.core.pacing_state(!self.core.idle)); }
-            self.more = frame::wants_more(self.core.idle, self.core.awaiting_layer_frame());
+            let awaiting = self.core.awaiting_layer_frame();
+            // Motion's next frame sleeps until the callback answers: nothing else may turn the loop.
+            if !self.prewarm && !self.core.idle && awaiting { self.core.stall.step(StallEvent::Blocked { now: crate::time::now() }); }
+            self.more = frame::wants_more(self.core.idle, awaiting);
         }
     }
 }
@@ -572,6 +580,10 @@ impl OverlayCore {
             }
             self.surface_refused(app, "its GPU surface refused a new configuration".into());
             return;
+        }
+        #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios"), not(target_os = "android")))]
+        if !prewarm && missed == crate::window::Missed::Timeout && matches!(self.surface.live().map(|l| &l.backing), Some(Backing::Layer(_))) {
+            self.stall.step(StallEvent::TimedOut { now: crate::time::now() });
         }
         if !prewarm {
             #[cfg(target_os = "macos")]
