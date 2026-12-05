@@ -128,12 +128,19 @@ pub(super) fn drive(shared: &Arc<Shared>) {
     native.reconcile(shared, &mut c, now, true);
     match native.phase {
         Phase::Buffering { at, .. } => {
-            native.shown = Some(at);
-            native.event(
-                shared,
-                &c,
-                Event::Shown { pts: at, target: now, lead: 0.0, rate: f64::from(c.rate) },
-            );
+            let generation = native.seeks.current().0;
+            let ready = native
+                .pipe
+                .as_ref()
+                .is_none_or(|p| p.lock().audio_ready == Some(generation));
+            if ready {
+                native.shown = Some(at);
+                native.event(
+                    shared,
+                    &c,
+                    Event::Shown { pts: at, target: now, lead: 0.0, rate: f64::from(c.rate) },
+                );
+            }
         }
         Phase::Playing { clock } => {
             let generation = native.seeks.current().0;
@@ -146,7 +153,10 @@ pub(super) fn drive(shared: &Arc<Shared>) {
                 })
                 .unwrap_or((false, None));
             let duration = c.duration.unwrap_or(0.0);
-            let pos = clock.position(now);
+            let pos = native
+                .clock
+                .heard_position(now)
+                .unwrap_or_else(|| clock.position(now));
             let end_pos = audio_end.unwrap_or_else(|| {
                 if duration > 0.0 {
                     (clock.pos / duration).floor() * duration + duration
@@ -180,8 +190,7 @@ pub(super) fn live_time(shared: &Shared, _: bool) -> Option<f64> {
         return None;
     }
     let native = shared.native.try_lock().ok()?;
-    let clock = native.clock.get()?;
-    let pos = clock.position(rune_core::time::now()).max(0.0);
+    let pos = native.clock.heard_position(rune_core::time::now())?.max(0.0);
     let duration = native.facts.map(|f| f.meta.duration).filter(|d| *d > 0.0);
     match duration {
         Some(d) => {
@@ -330,7 +339,11 @@ impl Native {
             } else {
                 let at = match self.phase {
                     Phase::Playing { clock } if shared.kind == Kind::Audio => {
-                        let pos = clock.position(target).max(0.0);
+                        let pos = self
+                            .clock
+                            .heard_position(target)
+                            .unwrap_or_else(|| clock.position(target))
+                            .max(0.0);
                         let clamped = match c.duration.filter(|d| *d > 0.0) {
                             Some(d) if c.looping => pos.rem_euclid(d),
                             Some(d) => pos.min(d),
@@ -350,7 +363,7 @@ impl Native {
             self.rate = c.rate;
             self.event(shared, c, Event::Rate { target, rate: f64::from(c.rate) });
         }
-        let sound = self.sounding(c).then_some(c.volume);
+        let sound = (!c.muted && self.facts.is_none_or(|f| f.has_sound)).then_some(c.volume);
         let position = self.at();
         if let Some(pipe) = &self.pipe {
             let mut inbox = pipe.lock();

@@ -73,6 +73,8 @@ struct AudioTrack {
     decoder: ff::decoder::Audio,
     resampler: Option<(Sample, ChannelLayout, u32, OutputSpec, resampling::Context)>,
     output_spec: Option<OutputSpec>,
+    next_out_pts: Option<f64>,
+    flushed: bool,
     frame: frame::Audio,
     eof_sent: bool,
     eof: bool,
@@ -169,6 +171,8 @@ impl Opened {
         if let Some(audio) = &mut self.audio {
             audio.output_spec = spec;
             audio.resampler = None;
+            audio.next_out_pts = None;
+            audio.flushed = false;
         }
     }
 
@@ -188,6 +192,9 @@ impl Opened {
         }
         if let Some(a) = &mut self.audio {
             a.decoder.flush();
+            a.resampler = None;
+            a.next_out_pts = None;
+            a.flushed = false;
             a.eof_sent = false;
             a.eof = false;
         }
@@ -308,14 +315,43 @@ impl Opened {
         }
         match a.decoder.receive_frame(&mut a.frame) {
             Ok(()) => {
-                let raw_pts = a.frame.timestamp().unwrap_or(0);
-                let pts = (raw_pts as f64 * a.time_base - a.origin).max(0.0);
-                let duration = a.frame.samples() as f64 / f64::from(a.frame.rate().max(1));
+                let in_pts = a
+                    .frame
+                    .timestamp()
+                    .map(|ts| (ts as f64 * a.time_base - a.origin).max(0.0));
+                let raw_dur = a.frame.samples() as f64 / f64::from(a.frame.rate().max(1));
                 let samples = audio_frame_to_f32(a)?;
+                let (pts, duration) = if let Some(spec) = a.output_spec {
+                    let out_frames = samples.len() / usize::from(spec.channels).max(1);
+                    let dur = out_frames as f64 / f64::from(spec.rate.max(1));
+                    let pts = match (a.next_out_pts, in_pts) {
+                        (Some(expected), Some(p)) if (p - expected).abs() < 0.05 => expected,
+                        (Some(expected), None) => expected,
+                        (_, Some(p)) => p,
+                        (None, None) => 0.0,
+                    };
+                    a.next_out_pts = Some(pts + dur);
+                    (pts, dur)
+                } else {
+                    (in_pts.unwrap_or(0.0), raw_dur)
+                };
                 Ok(Some(DecodedItem::Audio { pts, duration, samples }))
             }
             Err(ff::Error::Other { errno }) if errno == libc::EAGAIN => Ok(None),
             Err(ff::Error::Eof) => {
+                if !a.flushed {
+                    a.flushed = true;
+                    if let Some(spec) = a.output_spec {
+                        let samples = flush_audio_resampler(a, spec)?;
+                        if !samples.is_empty() {
+                            let out_frames = samples.len() / usize::from(spec.channels).max(1);
+                            let dur = out_frames as f64 / f64::from(spec.rate.max(1));
+                            let pts = a.next_out_pts.unwrap_or(0.0);
+                            a.next_out_pts = Some(pts + dur);
+                            return Ok(Some(DecodedItem::Audio { pts, duration: dur, samples }));
+                        }
+                    }
+                }
                 a.eof = true;
                 Ok(None)
             }
@@ -462,6 +498,8 @@ fn open_audio_track(
         decoder,
         resampler: None,
         output_spec: None,
+        next_out_pts: None,
+        flushed: false,
         frame: frame::Audio::empty(),
         eof_sent: false,
         eof: false,
@@ -625,6 +663,27 @@ fn audio_frame_to_f32(a: &mut AudioTrack) -> Result<Vec<f32>, String> {
     let _ = resampler
         .run(&a.frame, &mut out)
         .map_err(|e| format!("audio resample failed: {e}"))?;
+    let count = out.samples() * usize::from(spec.channels);
+    let bytes = &out.data(0)[..count * 4];
+    Ok(bytemuck::cast_slice::<u8, f32>(bytes).to_vec())
+}
+
+fn flush_audio_resampler(a: &mut AudioTrack, spec: OutputSpec) -> Result<Vec<f32>, String> {
+    let Some((_, _, _, _, resampler)) = a.resampler.as_mut() else {
+        return Ok(Vec::new());
+    };
+    let Some(delay) = resampler.delay() else {
+        return Ok(Vec::new());
+    };
+    if delay.output <= 0 {
+        return Ok(Vec::new());
+    }
+    let dst_layout = ChannelLayout::default(i32::from(spec.channels));
+    let dst_fmt = Sample::F32(SampleType::Packed);
+    let mut out = frame::Audio::new(dst_fmt, delay.output as usize + 64, dst_layout);
+    let _ = resampler
+        .flush(&mut out)
+        .map_err(|e| format!("audio resample flush failed: {e}"))?;
     let count = out.samples() * usize::from(spec.channels);
     let bytes = &out.data(0)[..count * 4];
     Ok(bytemuck::cast_slice::<u8, f32>(bytes).to_vec())

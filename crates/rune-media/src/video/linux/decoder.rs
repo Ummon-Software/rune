@@ -18,6 +18,8 @@ const AHEAD: usize = 3;
 const PARK: Duration = Duration::from_secs(3);
 /// How often a decoder with a full audio buffer checks whether room freed up.
 const SOUND_POLL: Duration = Duration::from_millis(5);
+/// Audio pre-buffered before an audio-only clip starts its playback clock and output stream.
+const AUDIO_PREBUFFER: f64 = 0.08;
 
 /// What the UI asks of the decoder and what the decoder hands back, under one lock.
 #[derive(Default)]
@@ -38,6 +40,8 @@ pub(super) struct Inbox {
     pub ended: Option<u32>,
     /// Audio-only: the unwrapped media time of the last decoded audio sample, for end detection.
     pub audio_end: Option<f64>,
+    /// Audio-only: the generation that has pre-buffered initial PCM (or reached EOF).
+    pub audio_ready: Option<u32>,
 }
 
 pub(super) enum News {
@@ -148,16 +152,16 @@ impl Decoder {
         };
         let facts = Facts { meta, picture: opened.picture, has_sound: opened.has_sound };
         let mut d = Self { opened, facts, output: None, audio_failed: false };
-        d.select_sound(job.sound.is_some() || job.kind == Kind::Audio, &job.clock);
+        d.select_sound(job.sound.is_some() || job.kind == Kind::Audio, job.kind == Kind::Audio, &job.clock);
         Ok(d)
     }
 
-    fn select_sound(&mut self, on: bool, clock: &Arc<audio::Clock>) {
+    fn select_sound(&mut self, on: bool, audio_driven: bool, clock: &Arc<audio::Clock>) {
         if !self.facts.has_sound {
             return;
         }
         if on && self.output.is_none() && !self.audio_failed {
-            match Output::open(clock.clone()) {
+            match Output::open(clock.clone(), audio_driven) {
                 Ok(output) => {
                     self.opened.set_audio_output(Some(output.spec()));
                     self.output = Some(output);
@@ -201,6 +205,7 @@ impl Decoder {
                         s.frames.clear();
                         s.ended = None;
                         s.audio_end = None;
+                        s.audio_ready = None;
                         generation = g;
                         skip_before = to;
                         epoch = 0.0;
@@ -220,12 +225,12 @@ impl Decoder {
                         let had_output = self.output.is_some();
                         audio_wait = false;
                         drop(s);
-                        self.select_sound(want_sound, &job.clock);
+                        self.select_sound(want_sound, job.kind == Kind::Audio, &job.clock);
                         s = pipe.lock();
                         if !had_output && self.output.is_some() && job.kind == Kind::Audio {
                             let cur = job
                                 .clock
-                                .get()
+                                .heard()
                                 .map(|c| c.position(rune_core::time::now()).max(0.0));
                             let pos = cur.unwrap_or(s.position).max(0.0);
                             let dur = self.facts.meta.duration;
@@ -246,6 +251,7 @@ impl Decoder {
                             end_due = None;
                             s.ended = None;
                             s.audio_end = None;
+                            s.audio_ready = None;
                             self.opened.seek(to)?;
                             if let Some(o) = &self.output {
                                 o.flush();
@@ -264,7 +270,11 @@ impl Decoder {
                         let dur_end = epoch + self.facts.meta.duration;
                         s.ended = Some(generation);
                         s.audio_end = Some(dur_end);
+                        s.audio_ready = Some(generation);
                         end_due = Some(dur_end);
+                        drop(s);
+                        (job.notify)();
+                        s = pipe.lock();
                     }
                     let ended = s.ended == Some(generation);
                     let room = s.frames.len() < AHEAD;
@@ -283,7 +293,7 @@ impl Decoder {
                     }
                     let touched = s.touched.unwrap_or(waiting_since);
                     let playing_sound = self.output.as_ref().is_some_and(|o| !o.idle());
-                    let heard_end = end_due.and_then(|end| job.clock.get().map(|clock| clock.when(end)));
+                    let heard_end = end_due.and_then(|end| job.clock.heard().map(|clock| clock.when(end)));
                     if heard_end.is_some_and(|at| at <= rune_core::time::now()) {
                         end_due = None;
                         drop(s);
@@ -345,6 +355,21 @@ impl Decoder {
                     if let Some(o) = &self.output {
                         o.push(samples, epoch + pts, skip_before);
                     }
+                    if job.kind == Kind::Audio {
+                        let buffered = self
+                            .output
+                            .as_ref()
+                            .is_none_or(|o| o.buffered_seconds() >= AUDIO_PREBUFFER);
+                        if buffered {
+                            let mut s = pipe.lock();
+                            let became_ready = s.audio_ready != Some(generation);
+                            s.audio_ready = Some(generation);
+                            drop(s);
+                            if became_ready {
+                                (job.notify)();
+                            }
+                        }
+                    }
                 }
                 DecodedItem::Wait => {
                     audio_wait = true;
@@ -371,6 +396,9 @@ impl Decoder {
                         } else {
                             None
                         };
+                        if let Some(o) = &self.output {
+                            o.set_eof(true);
+                        }
                         {
                             let mut s = pipe.lock();
                             if !sent_video
@@ -381,6 +409,9 @@ impl Decoder {
                             }
                             s.ended = Some(generation);
                             s.audio_end = audio_end;
+                            if job.kind == Kind::Audio {
+                                s.audio_ready = Some(generation);
+                            }
                         }
                         if job.kind == Kind::Audio {
                             end_due = audio_end;
