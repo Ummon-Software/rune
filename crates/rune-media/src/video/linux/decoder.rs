@@ -42,6 +42,8 @@ pub(super) struct Inbox {
     pub audio_end: Option<f64>,
     /// Audio-only: the generation that has pre-buffered initial PCM (or reached EOF).
     pub audio_ready: Option<u32>,
+    /// Audio-only: the generation whose transition to `Ended` the player has acknowledged.
+    pub end_ack: Option<u32>,
 }
 
 pub(super) enum News {
@@ -206,6 +208,7 @@ impl Decoder {
                         s.ended = None;
                         s.audio_end = None;
                         s.audio_ready = None;
+                        s.end_ack = None;
                         generation = g;
                         skip_before = to;
                         epoch = 0.0;
@@ -293,22 +296,27 @@ impl Decoder {
                     }
                     let touched = s.touched.unwrap_or(waiting_since);
                     let playing_sound = self.output.as_ref().is_some_and(|o| !o.idle());
+                    if s.end_ack == Some(generation) {
+                        end_due = None;
+                    }
                     let now = rune_core::time::now();
                     let heard_end = end_due.and_then(|end| job.clock.end_at(end, now));
                     if heard_end.is_some_and(|at| at <= now) {
                         drop(s);
                         (job.notify)();
                         s = pipe.lock();
-                        if job.clock.get().is_none() {
+                        if s.end_ack == Some(generation) {
                             end_due = None;
                             continue;
                         }
-                        s = pipe
-                            .wake
-                            .wait_timeout(s, SOUND_POLL)
-                            .unwrap_or_else(|e| e.into_inner())
-                            .0;
-                        waiting_since = waiting_since.max(touched);
+                        if job.clock.get().is_some() {
+                            s = pipe
+                                .wake
+                                .wait_timeout(s, SOUND_POLL)
+                                .unwrap_or_else(|e| e.into_inner())
+                                .0;
+                            waiting_since = waiting_since.max(touched);
+                        }
                         continue;
                     }
                     if job.kind == Kind::Video && !playing_sound && touched.elapsed() > PARK {

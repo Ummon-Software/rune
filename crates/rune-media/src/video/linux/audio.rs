@@ -71,13 +71,9 @@ impl Clock {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).anchor
     }
 
-    fn get_with_gen(&self) -> Option<(Anchor, u64)> {
+    fn snapshot(&self) -> (Option<Anchor>, u64) {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.anchor.map(|a| (a, s.generation))
-    }
-
-    fn current_gen(&self) -> u64 {
-        self.gen_atomic.load(Ordering::Acquire)
+        (s.anchor, s.generation)
     }
 
     fn is_gen(&self, generation: u64) -> bool {
@@ -152,8 +148,9 @@ struct Feed {
     gain: f32,
     stop: bool,
     eof: bool,
-    /// Media time of the next sample the device gets, once it's writing in line with the clock.
-    cursor: Option<f64>,
+    /// `(clock_generation, media_seconds)` of the next sample the device gets.
+    /// Automatically invalidated whenever `Clock::set` bumps the generation.
+    cursor: Option<(u64, f64)>,
 }
 
 /// A clip's sound output; dropping it stops the stream.
@@ -334,15 +331,9 @@ where
         .build_output_stream(
             config,
             move |out: &mut [T], info: &cpal::OutputCallbackInfo| {
-                let Some((anchor, clock_gen)) =
-                    clock.get_with_gen().filter(|(a, _)| (a.rate - 1.0).abs() < 1e-6)
-                else {
-                    let idle_gen = clock.current_gen();
+                let (anchor, clock_gen) = clock.snapshot();
+                let Some(anchor) = anchor.filter(|a| (a.rate - 1.0).abs() < 1e-6) else {
                     out.fill(T::EQUILIBRIUM);
-                    let mut guard = feed.lock().unwrap_or_else(|e| e.into_inner());
-                    if clock.is_gen(idle_gen) {
-                        guard.cursor = None;
-                    }
                     return;
                 };
                 let raw = info.timestamp().playback.duration_since(info.timestamp().callback);
@@ -359,18 +350,32 @@ where
                         out.fill(T::EQUILIBRIUM);
                         return;
                     }
-                    if audio_driven {
-                        fill_continuous(&mut guard, &mut scratch, channels, rate, anchor.pos)
+                    let res = if audio_driven {
+                        fill_continuous(
+                            &mut guard,
+                            &mut scratch,
+                            channels,
+                            rate,
+                            clock_gen,
+                            anchor.pos,
+                        )
                     } else {
                         fill_synced(
                             &mut guard,
                             &mut scratch,
                             channels,
                             rate,
+                            clock_gen,
                             anchor.position(now + latency),
                         );
                         None
+                    };
+                    if !clock.is_gen(clock_gen) {
+                        guard.cursor = None;
+                        out.fill(T::EQUILIBRIUM);
+                        return;
                     }
+                    res
                 };
                 if let Some(pos) = heard_start {
                     clock.set_heard(clock_gen, now, Anchor { at: now + latency, pos, rate: 1.0 });
@@ -476,9 +481,10 @@ fn fill_continuous(
     out: &mut [f32],
     channels: usize,
     rate: f64,
+    clock_gen: u64,
     start_pos: f64,
 ) -> Option<f64> {
-    let mut cursor = match feed.cursor {
+    let mut cursor = match feed.cursor.filter(|&(g, _)| g == clock_gen).map(|(_, c)| c) {
         Some(c) => c,
         None => match feed.chunks.front() {
             Some(c) if c.pts > start_pos && c.pts - start_pos <= 0.15 => c.pts,
@@ -487,14 +493,21 @@ fn fill_continuous(
     };
     let start_cursor = cursor;
     let (written, underran) = drain_chunks(feed, out, channels, rate, &mut cursor, feed.eof);
-    feed.cursor = Some(cursor);
+    feed.cursor = Some((clock_gen, cursor));
     if written > 0 || feed.eof || !underran { Some(start_cursor) } else { None }
 }
 
 /// Video-synced playback: writes `out` with sound from media time `want` on, in line with the
 /// video clock without jumping backwards into already-popped chunks.
-fn fill_synced(feed: &mut Feed, out: &mut [f32], channels: usize, rate: f64, want: f64) {
-    let mut cursor = match feed.cursor {
+fn fill_synced(
+    feed: &mut Feed,
+    out: &mut [f32],
+    channels: usize,
+    rate: f64,
+    clock_gen: u64,
+    want: f64,
+) {
+    let mut cursor = match feed.cursor.filter(|&(g, _)| g == clock_gen).map(|(_, c)| c) {
         Some(c) if (c - want).abs() < SLOP => c,
         Some(c) if want < c => match feed.chunks.front() {
             Some(front) if want < front.pts && c >= front.pts => c,
@@ -503,5 +516,5 @@ fn fill_synced(feed: &mut Feed, out: &mut [f32], channels: usize, rate: f64, wan
         _ => want,
     };
     drain_chunks(feed, out, channels, rate, &mut cursor, true);
-    feed.cursor = Some(cursor);
+    feed.cursor = Some((clock_gen, cursor));
 }

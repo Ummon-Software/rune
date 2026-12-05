@@ -488,6 +488,9 @@ impl Native {
             c.seek = Some(0.0);
             return;
         }
+        if let Some(pipe) = &self.pipe {
+            pipe.lock().end_ack = Some(self.seeks.current().0);
+        }
         self.event(shared, c, Event::Ended { at });
         self.playing = c.playing();
     }
