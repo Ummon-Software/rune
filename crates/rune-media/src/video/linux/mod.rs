@@ -249,6 +249,9 @@ impl Native {
                 Effect::Clock(anchor) => {
                     self.clock.set(anchor);
                     if let Some(pipe) = &self.pipe {
+                        // Serialize with the decoder's `pipe.wake.wait_timeout` guard so a
+                        // resume wakeup can never land between its clock check and wait.
+                        let _guard = pipe.lock();
                         pipe.poke();
                     }
                 }

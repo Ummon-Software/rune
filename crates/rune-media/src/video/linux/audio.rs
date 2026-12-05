@@ -350,7 +350,7 @@ where
                         out.fill(T::EQUILIBRIUM);
                         return;
                     }
-                    let res = if audio_driven {
+                    if audio_driven {
                         fill_continuous(
                             &mut guard,
                             &mut scratch,
@@ -369,13 +369,7 @@ where
                             anchor.position(now + latency),
                         );
                         None
-                    };
-                    if !clock.is_gen(clock_gen) {
-                        guard.cursor = None;
-                        out.fill(T::EQUILIBRIUM);
-                        return;
                     }
-                    res
                 };
                 if let Some(pos) = heard_start {
                     clock.set_heard(clock_gen, now, Anchor { at: now + latency, pos, rate: 1.0 });
