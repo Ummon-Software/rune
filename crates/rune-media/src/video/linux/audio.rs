@@ -11,6 +11,7 @@ use cpal::{
 };
 use rune_core::time::Instant;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -38,6 +39,8 @@ struct ClockState {
     anchor: Option<Anchor>,
     /// Heard-time anchor reported by the audio callback for audio-driven playback.
     heard: Option<Anchor>,
+    /// Monotonic floor within the active playback generation so latency rises never regress time.
+    max_heard: f64,
     /// Generation bumped on every `set()`, fencing stale callback `set_heard()` writes.
     generation: u64,
     /// True while an audio-driven output stream is live and will report `heard`.
@@ -48,6 +51,7 @@ struct ClockState {
 #[derive(Default)]
 pub(super) struct Clock {
     state: Mutex<ClockState>,
+    gen_atomic: AtomicU64,
     changed: Condvar,
 }
 
@@ -56,7 +60,9 @@ impl Clock {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.anchor = anchor;
         s.heard = None;
+        s.max_heard = anchor.map_or(0.0, |a| a.pos);
         s.generation = s.generation.wrapping_add(1);
+        self.gen_atomic.store(s.generation, Ordering::Release);
         drop(s);
         self.changed.notify_all();
     }
@@ -70,35 +76,57 @@ impl Clock {
         s.anchor.map(|a| (a, s.generation))
     }
 
+    fn current_gen(&self) -> u64 {
+        self.gen_atomic.load(Ordering::Acquire)
+    }
+
+    fn is_gen(&self, generation: u64) -> bool {
+        self.gen_atomic.load(Ordering::Acquire) == generation
+    }
+
     fn set_audio_driven(&self, active: bool) {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).audio_driven = active;
     }
 
-    fn set_heard(&self, generation: u64, anchor: Anchor) {
+    fn set_heard(&self, generation: u64, now: Instant, anchor: Anchor) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if s.generation == generation && s.anchor.is_some() {
+            if let Some(prev) = s.heard {
+                s.max_heard = s.max_heard.max(prev.position(now));
+            }
             s.heard = Some(anchor);
         }
     }
 
-    /// The live anchor representing what is being heard right now.
-    pub(super) fn heard(&self) -> Option<Anchor> {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        s.heard.or(s.anchor)
-    }
-
-    /// Media seconds heard at `now`, never dipping below the start/resume anchor while the output
-    /// buffer pre-rolls.
-    pub(super) fn heard_position(&self, now: Instant) -> Option<f64> {
+    /// When the heard clock will reach `end`. For audio-driven output whose first callback hasn't
+    /// reported a heard anchor yet, defers briefly instead of firing prematurely on the wall clock.
+    pub(super) fn end_at(&self, end: f64, now: Instant) -> Option<Instant> {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let base = s.anchor?;
         if let Some(h) = s.heard {
-            return Some(h.position(now).max(base.pos));
+            return Some(h.when(end));
         }
         if s.audio_driven && (base.rate - 1.0).abs() < 1e-6 {
-            Some(base.pos)
+            return Some(now + Duration::from_millis(20));
+        }
+        Some(base.when(end))
+    }
+
+    /// Media seconds heard at `now`, monotonically non-decreasing within a playback generation.
+    pub(super) fn heard_position(&self, now: Instant) -> Option<f64> {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let base = s.anchor?;
+        if let Some(h) = s.heard {
+            let pos = h.position(now).max(s.max_heard);
+            s.max_heard = pos;
+            return Some(pos);
+        }
+        if s.audio_driven && (base.rate - 1.0).abs() < 1e-6 {
+            Some(s.max_heard)
         } else {
-            Some(base.position(now))
+            let pos = base.position(now).max(s.max_heard);
+            s.max_heard = pos;
+            Some(pos)
         }
     }
 
@@ -309,8 +337,12 @@ where
                 let Some((anchor, clock_gen)) =
                     clock.get_with_gen().filter(|(a, _)| (a.rate - 1.0).abs() < 1e-6)
                 else {
+                    let idle_gen = clock.current_gen();
                     out.fill(T::EQUILIBRIUM);
-                    feed.lock().unwrap_or_else(|e| e.into_inner()).cursor = None;
+                    let mut guard = feed.lock().unwrap_or_else(|e| e.into_inner());
+                    if clock.is_gen(idle_gen) {
+                        guard.cursor = None;
+                    }
                     return;
                 };
                 let raw = info.timestamp().playback.duration_since(info.timestamp().callback);
@@ -323,6 +355,10 @@ where
                 scratch.resize(out.len(), 0.0);
                 let heard_start = {
                     let mut guard = feed.lock().unwrap_or_else(|e| e.into_inner());
+                    if !clock.is_gen(clock_gen) {
+                        out.fill(T::EQUILIBRIUM);
+                        return;
+                    }
                     if audio_driven {
                         fill_continuous(&mut guard, &mut scratch, channels, rate, anchor.pos)
                     } else {
@@ -337,7 +373,7 @@ where
                     }
                 };
                 if let Some(pos) = heard_start {
-                    clock.set_heard(clock_gen, Anchor { at: now + latency, pos, rate: 1.0 });
+                    clock.set_heard(clock_gen, now, Anchor { at: now + latency, pos, rate: 1.0 });
                 }
                 for (dst, &src) in out.iter_mut().zip(&scratch) {
                     *dst = T::from_sample(src.clamp(-1.0, 1.0));

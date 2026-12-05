@@ -230,8 +230,8 @@ impl Decoder {
                         if !had_output && self.output.is_some() && job.kind == Kind::Audio {
                             let cur = job
                                 .clock
-                                .heard()
-                                .map(|c| c.position(rune_core::time::now()).max(0.0));
+                                .heard_position(rune_core::time::now())
+                                .map(|p| p.max(0.0));
                             let pos = cur.unwrap_or(s.position).max(0.0);
                             let dur = self.facts.meta.duration;
                             let to = if dur > 0.0 && s.looping {
@@ -293,12 +293,22 @@ impl Decoder {
                     }
                     let touched = s.touched.unwrap_or(waiting_since);
                     let playing_sound = self.output.as_ref().is_some_and(|o| !o.idle());
-                    let heard_end = end_due.and_then(|end| job.clock.heard().map(|clock| clock.when(end)));
-                    if heard_end.is_some_and(|at| at <= rune_core::time::now()) {
-                        end_due = None;
+                    let now = rune_core::time::now();
+                    let heard_end = end_due.and_then(|end| job.clock.end_at(end, now));
+                    if heard_end.is_some_and(|at| at <= now) {
                         drop(s);
                         (job.notify)();
                         s = pipe.lock();
+                        if job.clock.get().is_none() {
+                            end_due = None;
+                            continue;
+                        }
+                        s = pipe
+                            .wake
+                            .wait_timeout(s, SOUND_POLL)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                        waiting_since = waiting_since.max(touched);
                         continue;
                     }
                     if job.kind == Kind::Video && !playing_sound && touched.elapsed() > PARK {
