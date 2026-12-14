@@ -305,17 +305,6 @@ impl RuntimeCore {
                 if r { why |= if input { CommitWhy::INPUT } else { CommitWhy::DIRTY }; }
             }
             self.run_pick_reads(app, &mut tx);
-            if !tx.text_geom_reads.is_empty() {
-                if (ran || self.commit.dirty) && self.commit.commits > 0 {
-                    self.commit_for(
-                        app,
-                        &Tx { commit: Commit::Instant, ..Tx::default() },
-                        std::mem::take(&mut why) | CommitWhy::DIRTY,
-                    );
-                    ran = false;
-                }
-                self.run_text_geom_reads(app, &mut tx);
-            }
         }
         // Once a frame, however often a drag moved the selection, and in time for this commit.
         for action in self.selection_changes(app) {
@@ -380,6 +369,25 @@ impl RuntimeCore {
             #[cfg(debug_assertions)]
             { let check = self.frame.take_live_check(); self.compare_live_check(check); }
             self.apply_keeps(app);
+        }
+        // Deferred text-geometry reads run strictly after this frame's layout commit so
+        // callers always inspect current layout without rebuilding the view mid-dispatch.
+        if !tx.text_geom_reads.is_empty() {
+            if self.commit.commits == 0 {
+                self.frame.pending.text_geom_reads.append(&mut tx.text_geom_reads);
+            } else if self.run_text_geom_reads(app, &mut tx) {
+                open_urls.extend(std::mem::take(&mut tx.open_urls));
+                self.latch_requests(app, &mut tx);
+                self.schedule_wakes(tx.wakes.drain(..));
+                if self.commit.dirty {
+                    self.commit_for(
+                        app,
+                        &Tx { commit: Commit::Instant, ..Tx::default() },
+                        CommitWhy::DIRTY,
+                    );
+                    self.apply_keeps(app);
+                }
+            }
         }
         #[cfg(debug_assertions)]
         { self.frame.clear_live_check(); }

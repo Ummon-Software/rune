@@ -1,6 +1,8 @@
 //! Read-only text geometry queries on mounted rich text elements: hit-testing a window
 //! point to `(byte, affinity)`, computing window caret rectangles, and visual-line
 //! movement/edges.
+use std::cell::{Cell, OnceCell};
+
 use super::key_index::{self, KeyIndex};
 use super::*;
 
@@ -48,6 +50,8 @@ pub struct TextLineMove {
 pub struct TextGeom<'a> {
     core: &'a RuntimeCore,
     index: Option<&'a KeyIndex>,
+    lookups: Cell<usize>,
+    local_index: OnceCell<KeyIndex>,
 }
 
 fn line_index_for_y(layout: &Layout<Ink>, y: f32) -> Option<usize> {
@@ -102,13 +106,35 @@ fn layout_caret_px(
 impl<'a> TextGeom<'a> {
     pub(crate) fn new(core: &'a RuntimeCore) -> Self {
         let index = core.key_index_for(&core.tree.nodes);
-        Self { core, index }
+        Self {
+            core,
+            index,
+            lookups: Cell::new(0),
+            local_index: OnceCell::new(),
+        }
+    }
+
+    fn resolve_node(&self, key: &str) -> Option<usize> {
+        let idx = if let Some(idx) = self.index {
+            Some(idx)
+        } else {
+            let count = self.lookups.get().saturating_add(1);
+            self.lookups.set(count);
+            if count > key_index::SCAN_READS {
+                Some(
+                    self.local_index
+                        .get_or_init(|| KeyIndex::of(&self.core.tree.nodes)),
+                )
+            } else {
+                None
+            }
+        };
+        self.core
+            .resolve_live_node_in(&self.core.tree.nodes, idx, key, true)
     }
 
     fn resolve(&self, key: &str) -> Option<(usize, &'a Node, &'a TextSpec, TextFlow<'a>)> {
-        let i = self
-            .core
-            .resolve_live_node_in(&self.core.tree.nodes, self.index, key, true)?;
+        let i = self.resolve_node(key)?;
         let n = &self.core.tree.nodes[i];
         let (spec, laid) = (n.text.as_deref()?, n.text_layout.as_ref()?);
         Some((i, n, spec, laid.view()))
@@ -116,9 +142,7 @@ impl<'a> TextGeom<'a> {
 
     /// Mounted element's laid-out rect `[x, y, w, h]` in window points (after scrolling).
     pub fn rect(&self, key: &str) -> Option<[f32; 4]> {
-        let i = self
-            .core
-            .resolve_live_node_in(&self.core.tree.nodes, self.index, key, true)?;
+        let i = self.resolve_node(key)?;
         Some(self.core.laid_out(&self.core.tree.nodes, i))
     }
 

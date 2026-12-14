@@ -27,7 +27,6 @@ impl RuntimeCore {
         let minimize = if ordered {
             let asked = one.minimize_order;
             self.run_pick_reads(app, &mut one);
-            self.run_text_geom_reads(app, &mut one);
             let survived = if asked.is_some() && one.minimize_order == asked { one.minimize_order.take() } else { None };
             self.latch_after_picks(app, &mut one);
             survived
@@ -54,7 +53,6 @@ impl RuntimeCore {
     /// memory clipboard at once. A secret clear drops an earlier secret copy not yet written.
     pub(in crate::runtime) fn latch_requests(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) {
         self.run_pick_reads(app, tx);
-        self.run_text_geom_reads(app, tx);
         self.latch_after_picks(app, tx);
     }
 

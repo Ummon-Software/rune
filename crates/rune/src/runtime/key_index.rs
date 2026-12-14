@@ -158,7 +158,11 @@ pub(super) fn scan_first_where(
     mut pred: impl FnMut(usize) -> bool,
 ) -> Option<usize> {
     nodes.iter().enumerate().position(|(idx, n)| {
-        crate::flight::selects(selector, &n.path, n.key.as_deref()) && pred(idx)
+        n.key
+            .as_deref()
+            .is_some_and(|key| tails(selector).any(|t| t == key))
+            && crate::flight::selects(selector, &n.path, n.key.as_deref())
+            && pred(idx)
     })
 }
 

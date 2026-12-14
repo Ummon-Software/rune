@@ -450,23 +450,27 @@ impl RuntimeCore {
         self.frame.pending.pick_reads.append(&mut tx.pick_reads);
     }
 
-    pub(super) fn run_text_geom_reads(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) {
-        if tx.text_geom_reads.is_empty() {
-            return;
-        }
-        if self.commit.dirty && self.commit.commits > 0 {
-            self.commit(app, &Tx { commit: Commit::Instant, ..Tx::default() });
+    /// Resolves deferred [`Tx::text_geometry`] reads against the current laid-out tree.
+    /// Called only after the frame's layout commit so reads never trigger re-entrant view
+    /// rebuilds mid-dispatch. Any follow-up read queued inside a callback defers to next frame.
+    pub(super) fn run_text_geom_reads(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) -> bool {
+        let reads = std::mem::take(&mut tx.text_geom_reads);
+        if reads.is_empty() {
+            return false;
         }
         self.tree
-            .prepare_key_index(self.commit.commit_gen(), usize::MAX);
-        for read in std::mem::take(&mut tx.text_geom_reads) {
+            .prepare_key_index(self.commit.commit_gen(), reads.len());
+        let mut ran = false;
+        for read in reads {
             if let Some(f) = read.take() {
                 let geom = self.text_geom();
                 f(app.states(), &geom, tx);
                 self.commit.dirty = true;
+                ran = true;
             }
         }
         self.frame.pending.text_geom_reads.append(&mut tx.text_geom_reads);
+        ran
     }
 
     /// [`Runtime::element_at`] restricted to an element and its descendants, ignoring other
