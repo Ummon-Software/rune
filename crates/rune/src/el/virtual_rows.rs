@@ -99,6 +99,20 @@ impl El {
         self
     }
 
+    /// Per-row fallback height estimate for unmounted [`El::virtual_rows`] rows.
+    /// Measured heights still take precedence once a row has been laid out.
+    pub fn virtual_row_estimates<S: 'static>(
+        mut self,
+        f: impl Fn(&S, usize) -> f32 + 'static,
+    ) -> Self {
+        if let Some(rc) = self.cold_mut().virtual_rows.as_mut()
+            && let Some(rows) = Rc::get_mut(rc)
+        {
+            rows.estimate = Some(Box::new(move |s, i| f(state::<S>(s), i)));
+        }
+        self
+    }
+
     /// On a virtual list ([`El::virtualize`] or [`El::virtual_rows`]), called with the index
     /// range `start..end` of rows currently visible in its scroll viewport: once after its
     /// first layout, then whenever that range or the rows change. Return `true` when `f`
@@ -119,12 +133,14 @@ impl El {
 
 pub(crate) type KeyFn = dyn for<'a> Fn(crate::states::StatesRef<'a>, usize) -> Cow<'a, str>;
 pub(crate) type BuildFn = dyn Fn(crate::states::StatesRef<'_>, usize) -> El;
+pub(crate) type EstimateFn = dyn Fn(crate::states::StatesRef<'_>, usize) -> f32;
 
 /// The rows of an index-built list, built at layout time from the window's state.
 pub(crate) struct RowSource {
     pub(crate) count: usize,
     pub(crate) key: Box<KeyFn>,
     pub(crate) build: Box<BuildFn>,
+    pub(crate) estimate: Option<Box<EstimateFn>>,
 }
 
 fn key_fn<F: for<'a> Fn(crate::states::StatesRef<'a>, usize) -> Cow<'a, str>>(f: F) -> F {
@@ -145,6 +161,7 @@ impl RowSource {
             count,
             key: Box::new(key_fn(move |s, i| key(state::<S>(s), i))),
             build: Box::new(move |s, i| build(state::<S>(s), i)),
+            estimate: None,
         }
     }
 }

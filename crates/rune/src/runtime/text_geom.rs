@@ -146,6 +146,13 @@ impl<'a> TextGeom<'a> {
         Some(self.core.laid_out(&self.core.tree.nodes, i))
     }
 
+    /// Scroll viewport's current vertical offset and max offset `(offset_y, max_y)`.
+    pub fn scroll_y(&self, key: &str) -> Option<(f32, f32)> {
+        let i = self.resolve_node(key)?;
+        let st = self.core.scroll.scrolls.get(&self.core.tree.nodes[i].id)?;
+        Some((st.offset as f32, st.max as f32))
+    }
+
     /// Hit-tests window point `(x, y)` inside text element `key` to content byte and affinity.
     pub fn hit_test(&self, key: &str, x: f32, y: f32) -> Option<TextHit> {
         let (i, n, spec, flow) = self.resolve(key)?;

@@ -71,6 +71,8 @@ pub(crate) struct VirtualList {
     pub entering: HashSet<String>,
     /// Each row's height, measured or estimated, in `keys` order.
     row_heights: Vec<f32>,
+    /// Optional per-row fallback estimates in `keys` order (empty uses uniform `estimate`).
+    row_estimates: Vec<f32>,
     /// Running totals of `row_heights` (one longer), rebuilt when one changes. Every frame reads
     /// them, so a long list doesn't hash every key to find its window.
     sums: RefCell<Vec<f32>>,
@@ -239,7 +241,12 @@ const PINNED_ROWS: usize = 32;
 
 impl VirtualList {
     pub fn height(&self, key: &str) -> f32 {
-        self.index_of(key).and_then(|i| self.measured[i]).unwrap_or(self.estimate)
+        match self.index_of(key) {
+            Some(i) => self.measured[i].unwrap_or_else(|| {
+                self.row_estimates.get(i).copied().unwrap_or(self.estimate)
+            }),
+            None => self.estimate,
+        }
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -282,16 +289,31 @@ impl VirtualList {
     /// Replaces the rows. Keys that stay keep their measured height and birth; new ones are born
     /// at `commit`. Returns the first row visible at `offset` (when given) that stays, with its
     /// top before the change, to anchor the reader to: none when no row in view stays.
+    #[cfg(test)]
     pub fn set_keys(&mut self, keys: Vec<String>, commit: u64, offset: Option<f32>) -> Option<(String, f32)> {
+        self.set_keys_with_estimates(keys, None, commit, offset)
+    }
+
+    pub fn set_keys_with_estimates(
+        &mut self,
+        keys: Vec<String>,
+        estimates: Option<Vec<f32>>,
+        commit: u64,
+        offset: Option<f32>,
+    ) -> Option<(String, f32)> {
         let places = Places::of(&keys);
         let mut born = Vec::with_capacity(keys.len());
         let mut heights = Vec::with_capacity(keys.len());
         let mut measured = Vec::with_capacity(keys.len());
-        for key in &keys {
+        for (idx, key) in keys.iter().enumerate() {
             let old = self.index_of(key);
             let height = old.and_then(|i| self.measured[i]);
+            let fallback = estimates
+                .as_ref()
+                .and_then(|e| e.get(idx).copied())
+                .unwrap_or(self.estimate);
             born.push(old.map_or(commit, |i| self.born[i]));
-            heights.push(height.unwrap_or(self.estimate));
+            heights.push(height.unwrap_or(fallback));
             measured.push(height);
         }
         let stays = |k: &str| places.get(&keys, k).is_some();
@@ -307,6 +329,7 @@ impl VirtualList {
         self.born = born;
         self.keys = keys;
         self.row_heights = heights;
+        self.row_estimates = estimates.unwrap_or_default();
         self.sums_stale.set(true);
         self.reported_visible = None;
         anchor
@@ -346,6 +369,20 @@ impl VirtualList {
         if estimate != self.estimate {
             self.estimate = estimate;
             self.row_heights = self.keys.iter().map(|k| self.height(k)).collect();
+            self.sums_stale.set(true);
+        }
+    }
+
+    pub fn set_row_estimates(&mut self, estimates: Vec<f32>) {
+        let mut changed = false;
+        for (i, &est) in estimates.iter().enumerate() {
+            if i < self.measured.len() && self.measured[i].is_none() && self.row_heights[i] != est {
+                self.row_heights[i] = est;
+                changed = true;
+            }
+        }
+        self.row_estimates = estimates;
+        if changed {
             self.sums_stale.set(true);
         }
     }

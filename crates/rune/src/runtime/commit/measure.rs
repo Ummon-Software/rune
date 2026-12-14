@@ -328,6 +328,7 @@ impl Measurement<'_> {
         }
         v.indexed = source.is_some();
         let version = el.cold.virtual_rows_version.filter(|_| source.is_some());
+        let version_changed = version.is_some() && version != v.keys_version;
         let same = match source {
             Some(rows) => rows.count == v.keys.len()
                 && (self.state_unchanged || (version.is_some() && version == v.keys_version) || (0..rows.count).all(|i| (rows.key)(state, i) == v.keys[i])),
@@ -337,6 +338,19 @@ impl Measurement<'_> {
         let mut renamed_children = Vec::new();
         // Most commits keep the same rows; only a change pays for sets of every key.
         let anchor = if same {
+            if version_changed
+                && let Some(rows) = source
+                && let Some(est) = rows.estimate.as_ref()
+            {
+                let whole = el.style.whole_rows_column();
+                let ests: Vec<f32> = (0..v.keys.len())
+                    .map(|i| {
+                        let h = est(state, i).max(1.0);
+                        if whole { (h + 0.5).floor() } else { h }
+                    })
+                    .collect();
+                v.set_row_estimates(ests);
+            }
             if pinned || v.passed() { None } else { v.first_visible(offset, |_| true) }
         } else {
             let mut keys: Vec<_> = match source {
@@ -367,7 +381,24 @@ impl Measurement<'_> {
             let slides = !tx.commit.snaps() && !tx.commit.lands() && !tx.relayout && !self.reduced_motion;
             let reorder = keys.len() == v.keys.len() && keys.iter().all(|key| v.has(key))
                 && (slides || list.is_some_and(|list| self.nodes.iter().any(|n| n.vis.offset != [0.0; 2] && n.parent == Some(list))));
-            v.set_keys(keys, self.commits, (!pinned && !reorder && !v.passed()).then_some(offset))
+            let estimates = source.and_then(|rows| {
+                let est = rows.estimate.as_ref()?;
+                let whole = el.style.whole_rows_column();
+                Some(
+                    (0..keys.len())
+                        .map(|i| {
+                            let h = est(state, i).max(1.0);
+                            if whole { (h + 0.5).floor() } else { h }
+                        })
+                        .collect(),
+                )
+            });
+            v.set_keys_with_estimates(
+                keys,
+                estimates,
+                self.commits,
+                (!pinned && !reorder && !v.passed()).then_some(offset),
+            )
         };
         v.anchor = anchor;
         let delta = v.anchor_delta();
