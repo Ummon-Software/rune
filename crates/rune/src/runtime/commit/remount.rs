@@ -317,7 +317,7 @@ impl Measurement<'_> {
         }
         self.caret_read |= replayed.caret;
         for read in replayed.layout {
-            layout_read::note_read_at(&mut self.layout_reads, &read.key, read.same, read.at);
+            layout_read::note_read_entry(&mut self.layout_reads, read);
         }
 
         for plan in &mut plans {

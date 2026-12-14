@@ -305,6 +305,17 @@ impl RuntimeCore {
                 if r { why |= if input { CommitWhy::INPUT } else { CommitWhy::DIRTY }; }
             }
             self.run_pick_reads(app, &mut tx);
+            if !tx.text_geom_reads.is_empty() {
+                if (ran || self.commit.dirty) && self.commit.commits > 0 {
+                    self.commit_for(
+                        app,
+                        &Tx { commit: Commit::Instant, ..Tx::default() },
+                        std::mem::take(&mut why) | CommitWhy::DIRTY,
+                    );
+                    ran = false;
+                }
+                self.run_text_geom_reads(app, &mut tx);
+            }
         }
         // Once a frame, however often a drag moved the selection, and in time for this commit.
         for action in self.selection_changes(app) {

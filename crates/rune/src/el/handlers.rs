@@ -170,6 +170,8 @@ pub struct Drag {
     /// interval and 4 pt of the one before. A press that drags past 4 pt ends the run. A text
     /// view selects by words on 2 and lines on 3, and extends by them as the drag moves.
     pub clicks: u32,
+    /// Modifier keys held during this pointer gesture.
+    pub mods: crate::Mods,
     pub(crate) cancelled: bool,
     /// The pointer in window points.
     pub(crate) window: [f32; 2],

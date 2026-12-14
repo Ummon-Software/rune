@@ -82,7 +82,7 @@ impl CxCore {
         self.caret_read.set(self.caret_read.get() || other.caret_read.get());
         let mut reads = self.layout_reads.borrow_mut();
         for read in other.layout_reads.into_inner() {
-            layout_read::note_read_at(&mut reads, &read.key, read.same, read.at);
+            layout_read::note_read_entry(&mut reads, read);
         }
     }
 
@@ -358,7 +358,7 @@ impl<S> Cx<S> {
     #[track_caller]
     #[inline(always)]
     pub fn text_caret(&self, key: &str, byte: usize, affinity: crate::TextAffinity) -> Option<[f32; 4]> {
-        self.core.layout(&text_geom::caret_key(key, byte, affinity))
+        self.core.text_caret(key, byte, affinity)
     }
 }
 

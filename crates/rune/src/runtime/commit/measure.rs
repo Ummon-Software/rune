@@ -515,7 +515,7 @@ impl Measurement<'_> {
         // Reads made by memos this build reused count as made again.
         self.caret_read = cx.caret_read.get() || replayed.caret;
         self.layout_reads = cx.layout_reads.take();
-        for read in replayed.layout { layout_read::note_read_at(&mut self.layout_reads, &read.key, read.same, read.at); }
+        for read in replayed.layout { layout_read::note_read_entry(&mut self.layout_reads, read); }
 
         let mut taffy = std::mem::replace(self.layout, LayoutEngine::with_capacity(0));
         taffy.begin_commit();

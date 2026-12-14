@@ -446,6 +446,19 @@ impl RuntimeCore {
                 self.commit.dirty = true;
             }
         }
+        // A callback may ask again, but cannot keep this dispatch running indefinitely.
+        self.frame.pending.pick_reads.append(&mut tx.pick_reads);
+    }
+
+    pub(super) fn run_text_geom_reads(&mut self, app: &mut dyn AppDriver, tx: &mut Tx) {
+        if tx.text_geom_reads.is_empty() {
+            return;
+        }
+        if self.commit.dirty && self.commit.commits > 0 {
+            self.commit(app, &Tx { commit: Commit::Instant, ..Tx::default() });
+        }
+        self.tree
+            .prepare_key_index(self.commit.commit_gen(), usize::MAX);
         for read in std::mem::take(&mut tx.text_geom_reads) {
             if let Some(f) = read.take() {
                 let geom = self.text_geom();
@@ -453,8 +466,6 @@ impl RuntimeCore {
                 self.commit.dirty = true;
             }
         }
-        // A callback may ask again, but cannot keep this dispatch running indefinitely.
-        self.frame.pending.pick_reads.append(&mut tx.pick_reads);
         self.frame.pending.text_geom_reads.append(&mut tx.text_geom_reads);
     }
 

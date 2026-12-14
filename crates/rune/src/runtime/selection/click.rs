@@ -188,6 +188,7 @@ impl RuntimeCore {
             dy: 0.0,
             data: 0.0,
             clicks: u32::from(clicks),
+            mods: self.kbd.held_mods,
             cancelled: false,
             window: [x, y],
             screen: self.screen_at(x, y),

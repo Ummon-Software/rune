@@ -104,12 +104,25 @@ impl KeyIndex {
 
     /// The first node `selector` picks (see [`crate::flight::selects`]).
     pub(super) fn first(&self, nodes: &[Node], selector: &str) -> Option<usize> {
+        self.first_where(nodes, selector, |_| true)
+    }
+
+    /// The first node `selector` picks that satisfies `pred`.
+    pub(super) fn first_where(
+        &self,
+        nodes: &[Node],
+        selector: &str,
+        mut pred: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
         tails(selector).filter_map(|key| {
             let mut i = *self.keys.get(&hash(key))?;
             while i != NONE {
-                let n = &nodes[i as usize];
-                if crate::flight::selects(selector, &n.path, n.key.as_deref()) { return Some(i as usize); }
-                i = self.next_key[i as usize];
+                let idx = i as usize;
+                let n = &nodes[idx];
+                if crate::flight::selects(selector, &n.path, n.key.as_deref()) && pred(idx) {
+                    return Some(idx);
+                }
+                i = self.next_key[idx];
             }
             None
         }).min()
@@ -135,8 +148,18 @@ impl KeyIndex {
 
 /// The first node `selector` picks, by scanning `nodes`.
 pub(super) fn scan_first(nodes: &[Node], selector: &str) -> Option<usize> {
-    nodes.iter().position(|n| n.key.as_deref().is_some_and(|key| tails(selector).any(|t| t == key))
-        && crate::flight::selects(selector, &n.path, n.key.as_deref()))
+    scan_first_where(nodes, selector, |_| true)
+}
+
+/// The first node `selector` picks that satisfies `pred`, by scanning `nodes`.
+pub(super) fn scan_first_where(
+    nodes: &[Node],
+    selector: &str,
+    mut pred: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    nodes.iter().enumerate().position(|(idx, n)| {
+        crate::flight::selects(selector, &n.path, n.key.as_deref()) && pred(idx)
+    })
 }
 
 impl RuntimeCore {

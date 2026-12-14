@@ -3,7 +3,11 @@
 
 use std::rc::Rc;
 
-use crate::runtime::layout_read::{LayoutRects, SELECTION, Same, boxes_moved, moved, note_read, seen_rect, size, window_key};
+use crate::runtime::layout_read::{
+    LayoutRects, SELECTION, Same, TextCaretQuery, boxes_moved, moved, note_read, note_text_caret_at,
+    seen_rect, size, window_key,
+};
+use crate::runtime::TextAffinity;
 
 use super::SCOPES;
 
@@ -14,6 +18,8 @@ pub(super) enum Read {
     Layout(String, Option<[f32; 4]>),
     /// A `Cx::layout_with` read: its function's check, and the rect it was given.
     LayoutWith(String, Same, Option<[f32; 4]>),
+    /// A `Cx::text_caret` read, and the local caret rect it was given.
+    TextCaret(TextCaretQuery, Option<[f32; 4]>),
     /// A `Cx::selection_rects` read, and the boxes it returned.
     Selection(Rc<[[f32; 4]]>),
     /// A [`Tracked`](crate::Tracked) cell read, at its version then.
@@ -25,6 +31,7 @@ impl PartialEq for Read {
         match (self, other) {
             (Read::Caret(a, x), Read::Caret(b, y)) | (Read::Layout(a, x), Read::Layout(b, y)) => a == b && x == y,
             (Read::LayoutWith(a, f, x), Read::LayoutWith(b, g, y)) => a == b && f.is(g) && x == y,
+            (Read::TextCaret(a, x), Read::TextCaret(b, y)) => a == b && x == y,
             (Read::Selection(a), Read::Selection(b)) => a == b,
             (Read::State(a, x), Read::State(b, y)) => a == b && x == y,
             _ => false,
@@ -44,6 +51,7 @@ impl Seen {
             Read::Caret(key, rect) => crate::runtime::caret_of(&self.caret, key) == *rect,
             Read::Layout(key, rect) => !moved(*rect, seen_rect(&self.layout, key)),
             Read::LayoutWith(key, same, rect) => !same.moved(*rect, seen_rect(&self.layout, key)),
+            Read::TextCaret(q, rect) => !moved(*rect, self.layout.seen_text_caret(&q.key, q.byte, q.affinity)),
             Read::Selection(boxes) => !boxes_moved(boxes, &self.layout.selection),
             Read::State(id, version) => crate::tracked::version(*id) == *version,
         }
@@ -85,6 +93,11 @@ pub(crate) fn read_selection(boxes: &Rc<[[f32; 4]]>) {
 /// Records a `Cx::layout_with` read for the memo building, if any.
 pub(crate) fn read_layout_with(key: &str, same: &Same, rect: Option<[f32; 4]>) {
     record(|| Read::LayoutWith(key.to_owned(), same.clone(), rect));
+}
+
+/// Records a `Cx::text_caret` read for the memo building, if any.
+pub(crate) fn read_text_caret(key: &str, byte: usize, affinity: TextAffinity, rect: Option<[f32; 4]>) {
+    record(|| Read::TextCaret(TextCaretQuery { key: key.to_owned(), byte, affinity }, rect));
 }
 
 /// [`Cx::layout`](crate::Cx::layout) for a component that builds inside a view without taking
@@ -177,6 +190,7 @@ impl Reads {
                     Read::Caret(..) => s.replayed.caret = true,
                     Read::Layout(k, _) => note_read(&mut s.replayed.layout, k, None),
                     Read::LayoutWith(k, same, _) => note_read(&mut s.replayed.layout, k, Some(same.clone())),
+                    Read::TextCaret(q, _) => note_text_caret_at(&mut s.replayed.layout, &q.key, q.byte, q.affinity, None),
                     Read::Selection(_) => note_read(&mut s.replayed.layout, SELECTION, None),
                     Read::State(..) => {}
                 }

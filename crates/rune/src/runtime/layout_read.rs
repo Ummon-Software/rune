@@ -137,10 +137,21 @@ impl Same {
     }
 }
 
-/// One layout read a view made: the element's key, and what of its rect the view depends on.
+/// Typed target for a [`Cx::text_caret`](crate::Cx::text_caret) layout read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct TextCaretQuery {
+    pub(crate) key: String,
+    pub(crate) byte: usize,
+    pub(crate) affinity: TextAffinity,
+}
+
+/// One layout read a view made: the element's key, optional text-caret query, and what of its
+/// rect the view depends on.
 #[derive(Clone)]
 pub(crate) struct LayoutRead {
     pub(crate) key: String,
+    /// When `Some`, reads the local caret rect of rich text element `key` at `(byte, affinity)`.
+    pub(crate) caret: Option<(usize, TextAffinity)>,
     /// The `layout_with` function's check, or `None` for the whole rect (`Cx::layout`).
     pub(crate) same: Option<Same>,
     /// Where the view called the `Cx` read, for the debug scroll-commit warning.
@@ -168,12 +179,35 @@ pub(crate) fn note_read(reads: &mut LayoutReads, key: &str, same: Option<Same>) 
 
 /// [`note_read`] of a read made at `at`.
 pub(crate) fn note_read_at(reads: &mut LayoutReads, key: &str, same: Option<Same>, at: Option<&'static std::panic::Location<'static>>) {
-    let counted = reads.iter().any(|r| r.key == key && match (&r.same, &same) {
+    let counted = reads.iter().any(|r| r.caret.is_none() && r.key == key && match (&r.same, &same) {
         (None, None) => true,
         (Some(a), Some(b)) => a.is(b),
         _ => false,
     });
-    if !counted { reads.push(LayoutRead { key: key.to_owned(), same, at }); }
+    if !counted { reads.push(LayoutRead { key: key.to_owned(), caret: None, same, at }); }
+}
+
+/// Counts a typed [`Cx::text_caret`](crate::Cx::text_caret) read in `reads`.
+pub(crate) fn note_text_caret_at(
+    reads: &mut LayoutReads,
+    key: &str,
+    byte: usize,
+    affinity: TextAffinity,
+    at: Option<&'static std::panic::Location<'static>>,
+) {
+    let target = Some((byte, affinity));
+    if !reads.iter().any(|r| r.caret == target && r.key == key) {
+        reads.push(LayoutRead { key: key.to_owned(), caret: target, same: None, at });
+    }
+}
+
+/// Replays an existing `LayoutRead` entry into `reads` without duplicating it.
+pub(crate) fn note_read_entry(reads: &mut LayoutReads, read: LayoutRead) {
+    if let Some((byte, aff)) = read.caret {
+        note_text_caret_at(reads, &read.key, byte, aff, read.at);
+    } else {
+        note_read_at(reads, &read.key, read.same, read.at);
+    }
 }
 
 /// What each key a view read resolved to, as last given to the view, and the selection's line
@@ -181,7 +215,30 @@ pub(crate) fn note_read_at(reads: &mut LayoutReads, key: &str, same: Option<Same
 #[derive(Clone, Default)]
 pub(crate) struct LayoutRects {
     rects: HashMap<String, Option<[f32; 4]>>,
+    pub(crate) text_carets: Vec<(TextCaretQuery, Option<[f32; 4]>)>,
     pub(crate) selection: Rc<[[f32; 4]]>,
+}
+
+impl LayoutRects {
+    pub(crate) fn seen_text_caret(&self, key: &str, byte: usize, affinity: TextAffinity) -> Option<[f32; 4]> {
+        self.text_carets.iter()
+            .find(|(q, _)| q.byte == byte && q.affinity == affinity && q.key == key)
+            .and_then(|(_, r)| *r)
+    }
+
+    pub(crate) fn has_text_caret(&self, key: &str, byte: usize, affinity: TextAffinity) -> bool {
+        self.text_carets.iter().any(|(q, _)| q.byte == byte && q.affinity == affinity && q.key == key)
+    }
+
+    pub(crate) fn set_text_caret(&mut self, key: &str, byte: usize, affinity: TextAffinity, rect: Option<[f32; 4]>) {
+        if let Some((_, seen)) = self.text_carets.iter_mut()
+            .find(|(q, _)| q.byte == byte && q.affinity == affinity && q.key == key)
+        {
+            *seen = rect;
+        } else {
+            self.text_carets.push((TextCaretQuery { key: key.to_owned(), byte, affinity }, rect));
+        }
+    }
 }
 
 impl std::ops::Deref for LayoutRects {
@@ -243,6 +300,20 @@ impl cx::CxCore {
     #[track_caller]
     pub(crate) fn window_layout_with<T: PartialEq + 'static>(&self, key: &str, f: impl Fn([f32; 4]) -> T + 'static) -> Option<T> {
         self.layout_with(&window_key(key), f)
+    }
+
+    #[track_caller]
+    pub(crate) fn text_caret(&self, key: &str, byte: usize, affinity: TextAffinity) -> Option<[f32; 4]> {
+        note_text_caret_at(
+            &mut self.layout_reads.borrow_mut(),
+            key,
+            byte,
+            affinity,
+            Some(std::panic::Location::caller()),
+        );
+        let rect = self.layout.seen_text_caret(key, byte, affinity);
+        crate::memo::read_text_caret(key, byte, affinity, rect);
+        rect
     }
 }
 
@@ -403,9 +474,6 @@ impl RuntimeCore {
 
     fn layout_of(&self, nodes: &[Node], index: Option<&KeyIndex>, key: &str) -> Option<[f32; 4]> {
         if key == SELECTION { return None; }
-        if let Some((text_key, byte, aff)) = text_geom::parse_caret_key(key) {
-            return self.text_caret_local_in(nodes, index, text_key, byte, aff);
-        }
         let (key, scrolled) = key.strip_prefix(WINDOW).map_or((key, false), |key| (key, true));
         let first = match index {
             Some(index) => index.first(nodes, key),
@@ -440,13 +508,27 @@ impl RuntimeCore {
                 (&self.tree.nodes[..], self.tree.key_index_for(&self.tree.nodes, self.commit.commit_gen()))
             }
         };
-        let now: Vec<Option<[f32; 4]>> = reads.iter().map(|r| self.layout_of(nodes, index, &r.key)).collect();
-        let boxes = reads.iter().any(|r| r.key == SELECTION).then(|| match pass {
+        let check_exiting = pass.is_none();
+        let now: Vec<Option<[f32; 4]>> = reads.iter().map(|r| {
+            if let Some((byte, aff)) = r.caret {
+                self.text_caret_local_in(nodes, index, &r.key, byte, aff, check_exiting)
+            } else {
+                self.layout_of(nodes, index, &r.key)
+            }
+        }).collect();
+        let boxes = reads.iter().any(|r| r.caret.is_none() && r.key == SELECTION).then(|| match pass {
             Some((nodes, ranges)) => self.selection_boxes_in(nodes, ranges),
             None => self.selection_boxes(),
         });
         let rects = &mut self.commit.layout_seen.rects;
-        let moved = reads.iter().zip(&now).position(|(r, rect)| rects.get(&r.key).is_none_or(|old| r.moved(*old, *rect)));
+        let moved = reads.iter().zip(&now).position(|(r, rect)| {
+            if let Some((byte, aff)) = r.caret {
+                !rects.has_text_caret(&r.key, byte, aff)
+                    || r.moved(rects.seen_text_caret(&r.key, byte, aff), *rect)
+            } else {
+                rects.get(&r.key).is_none_or(|old| r.moved(*old, *rect))
+            }
+        });
         let changed = moved.is_some() || boxes.as_ref().is_some_and(|b| boxes_moved(&rects.selection, b));
         // The once-a-frame check names the read for the scroll warning.
         #[cfg(debug_assertions)]
@@ -454,9 +536,13 @@ impl RuntimeCore {
         if changed || force {
             if let Some(b) = boxes { rects.selection = b.into(); }
             for (r, rect) in reads.iter().zip(now) {
-                match rects.get_mut(&r.key) {
-                    Some(seen) => *seen = rect,
-                    None => { rects.insert(r.key.clone(), rect); }
+                if let Some((byte, aff)) = r.caret {
+                    rects.set_text_caret(&r.key, byte, aff, rect);
+                } else {
+                    match rects.get_mut(&r.key) {
+                        Some(seen) => *seen = rect,
+                        None => { rects.insert(r.key.clone(), rect); }
+                    }
                 }
             }
         }
@@ -467,11 +553,16 @@ impl RuntimeCore {
     /// Before a commit runs the view: what it is given for each key it read becomes the
     /// current rect, since it re-runs anyway.
     pub(super) fn refresh_layout_seen(&mut self) {
-        if self.commit.layout_seen.rects.is_empty() { return; }
-        self.tree.prepare_key_index(self.commit.commit_gen(), self.commit.layout_seen.rects.len());
+        let total = self.commit.layout_seen.rects.len() + self.commit.layout_seen.rects.text_carets.len();
+        if total == 0 { return; }
+        self.tree.prepare_key_index(self.commit.commit_gen(), total);
         let index = self.tree.key_index_for(&self.tree.nodes, self.commit.commit_gen());
         let now: Vec<_> = self.commit.layout_seen.rects.keys().map(|k| self.layout_of(&self.tree.nodes, index, k)).collect();
         for (seen, rect) in self.commit.layout_seen.rects.values_mut().zip(now) { *seen = rect; }
+        let carets: Vec<_> = self.commit.layout_seen.rects.text_carets.iter()
+            .map(|(q, _)| self.text_caret_local_in(&self.tree.nodes, index, &q.key, q.byte, q.affinity, true))
+            .collect();
+        for ((_, seen), rect) in self.commit.layout_seen.rects.text_carets.iter_mut().zip(carets) { *seen = rect; }
         if self.commit.layout_seen.rects.contains_key(SELECTION) { self.commit.layout_seen.rects.selection = self.selection_boxes().into(); }
     }
 
@@ -504,7 +595,10 @@ impl RuntimeCore {
         }
         if !settled { self.layout_moved(Some(std::mem::take(&mut measured.layout_reads)), Some((&measured.nodes, &measured.selection)), true); }
         let LayoutSeen { rects, reads } = &mut self.commit.layout_seen;
-        rects.retain(|k, _| reads.iter().any(|r| r.key == *k));
+        rects.retain(|k, _| reads.iter().any(|r| r.caret.is_none() && r.key == *k));
+        rects.text_carets.retain(|(q, _)| {
+            reads.iter().any(|r| r.caret == Some((q.byte, q.affinity)) && r.key == q.key)
+        });
         if !rects.contains_key(SELECTION) { rects.selection = Rc::default(); }
         measured
     }

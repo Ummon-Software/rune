@@ -52,7 +52,7 @@ use std::rc::Rc;
 
 use crate::El;
 use crate::runtime::HashMap;
-use crate::runtime::layout_read::{LayoutRects, SELECTION, note_read};
+use crate::runtime::layout_read::{LayoutRects, SELECTION, note_read, note_text_caret_at};
 
 mod built;
 mod reads;
@@ -70,6 +70,7 @@ pub(crate) use reads::Replayed;
 pub(crate) use reads::read_caret;
 pub(crate) use reads::read_layout;
 pub(crate) use reads::read_layout_with;
+pub(crate) use reads::read_text_caret;
 pub(crate) use reads::read_selection;
 pub(crate) use reads::recording;
 use reads::{Read, Seen, dedup_states};
@@ -428,6 +429,7 @@ fn memo_inner(key: String, version: u64, region: bool, build: &mut dyn FnMut() -
                         Read::Caret(..) => s.replayed.caret = true,
                         Read::Layout(k, _) => note_read(&mut s.replayed.layout, k, None),
                         Read::LayoutWith(k, same, _) => note_read(&mut s.replayed.layout, k, Some(same.clone())),
+                        Read::TextCaret(q, _) => note_text_caret_at(&mut s.replayed.layout, &q.key, q.byte, q.affinity, None),
                         Read::Selection(_) => note_read(&mut s.replayed.layout, SELECTION, None),
                         Read::State(..) => {}
                     }
@@ -515,6 +517,7 @@ fn report_miss(key: &str, same_version: bool, reads: &[Read], seen: &Seen) {
         Read::State(id, v) => format!("state {id} v{v}"),
         Read::Layout(k, _) | Read::LayoutWith(k, _, _) => format!("layout {k}"),
         Read::Caret(k, _) => format!("caret {k}"),
+        Read::TextCaret(q, _) => format!("text_caret {}:{}", q.key, q.byte),
         Read::Selection(_) => "selection".into(),
     };
     eprintln!("rune-miss {key} {why}");
@@ -576,6 +579,7 @@ fn cached_inner((h1, h2): (u64, u64), build: &mut dyn FnMut() -> El) -> El {
                     Read::Caret(..) => s.replayed.caret = true,
                     Read::Layout(k, _) => note_read(&mut s.replayed.layout, k, None),
                     Read::LayoutWith(k, same, _) => note_read(&mut s.replayed.layout, k, Some(same.clone())),
+                    Read::TextCaret(q, _) => note_text_caret_at(&mut s.replayed.layout, &q.key, q.byte, q.affinity, None),
                     Read::Selection(_) => note_read(&mut s.replayed.layout, SELECTION, None),
                     Read::State(..) => {}
                 }

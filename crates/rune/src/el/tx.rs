@@ -313,8 +313,10 @@ impl Tx {
         self.pick_reads.push(PickRead { within, x, y, pick, f: Rc::new(std::cell::Cell::new(Some(f))) });
     }
 
-    /// Runs `f` right after this handler (before the next commit) with read-only geometry
-    /// queries over mounted text elements ([`TextGeom`](crate::TextGeom)).
+    /// Runs `f` with read-only geometry queries over mounted text elements
+    /// ([`TextGeom`](crate::TextGeom)). When earlier handlers in the same frame mutated state,
+    /// an immediate layout commit runs first so `TextGeom` sees the layout including edits just
+    /// applied. Before the first layout commit, queries return `None`.
     pub fn text_geometry<S: 'static>(&mut self, f: impl FnOnce(&mut S, &crate::TextGeom<'_>, &mut Tx) + 'static) {
         let f: TextGeomFn = Box::new(move |s, geom, tx| {
             if let Some(s) = s.cast::<S>() { f(s, geom, tx); }
