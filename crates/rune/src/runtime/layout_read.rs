@@ -368,7 +368,7 @@ impl types::TreeState {
 
 impl RuntimeCore {
     /// Node `i`'s laid-out rect `[x, y, w, h]` in window points, after its viewports' scrolling.
-    fn laid_out(&self, nodes: &[Node], i: usize) -> [f32; 4] {
+    pub(super) fn laid_out(&self, nodes: &[Node], i: usize) -> [f32; 4] {
         self.placed(nodes, i, true)
     }
 
@@ -403,6 +403,9 @@ impl RuntimeCore {
 
     fn layout_of(&self, nodes: &[Node], index: Option<&KeyIndex>, key: &str) -> Option<[f32; 4]> {
         if key == SELECTION { return None; }
+        if let Some((text_key, byte, aff)) = text_geom::parse_caret_key(key) {
+            return self.text_caret_local_in(nodes, index, text_key, byte, aff);
+        }
         let (key, scrolled) = key.strip_prefix(WINDOW).map_or((key, false), |key| (key, true));
         let first = match index {
             Some(index) => index.first(nodes, key),

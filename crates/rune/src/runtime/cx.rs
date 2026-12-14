@@ -353,6 +353,13 @@ impl<S> Cx<S> {
     /// popup placed from it lands the frame after each edit.
     #[inline(always)]
     pub fn caret(&self, key: &str) -> Option<[f32; 4]> { self.core.caret(key) }
+    /// Caret rectangle `[x, y, w, h]` in local points relative to the mounted rich text
+    /// element `key`'s border box top-left, settling within the same commit when layout changes.
+    #[track_caller]
+    #[inline(always)]
+    pub fn text_caret(&self, key: &str, byte: usize, affinity: crate::TextAffinity) -> Option<[f32; 4]> {
+        self.core.layout(&text_geom::caret_key(key, byte, affinity))
+    }
 }
 
 /// [`Cx::caret`] for the caret `caret` (the focused field's path and rect).

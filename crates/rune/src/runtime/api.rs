@@ -285,6 +285,8 @@ impl<S: 'static> Runtime<S> {
     pub fn contains_with(&self, key: &str, x: f32, y: f32, pick: Pick) -> bool { self.core().contains_with(key, x, y, pick) }
     #[inline(always)]
     pub fn presented_pose(&self, key: &str) -> Option<Pose> { self.core().presented_pose(key) }
+    #[inline(always)]
+    pub fn text_geom(&self) -> TextGeom<'_> { self.core().text_geom() }
 
     #[inline(always)]
     pub(crate) fn backdrop_dark(&self) -> Option<bool> { self.core().backdrop_dark() }

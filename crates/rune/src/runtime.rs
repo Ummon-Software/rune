@@ -94,6 +94,7 @@ mod scroll;
 mod selection;
 mod system_settings;
 mod text_fill;
+mod text_geom;
 mod turn;
 mod types;
 mod virtual_list;
@@ -185,6 +186,7 @@ pub use cx::{Cx, Env, Waker, commit_generation};
 pub(crate) use cx::caret_of;
 use cx::COMMITS;
 pub use elements::{ElementInfo, Pick, Picked, Pose};
+pub use text_geom::{TextAffinity, TextGeom, TextHit, TextLineMove};
 #[cfg(debug_assertions)]
 pub(crate) use layout_read::window_read_key;
 pub(crate) use turn::intersect;

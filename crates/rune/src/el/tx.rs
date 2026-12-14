@@ -54,6 +54,7 @@ pub struct Tx {
     pub(crate) paste: bool,
     pub(crate) clipboard_reads: Vec<ClipboardRead>,
     pub(crate) pick_reads: Vec<PickRead>,
+    pub(crate) text_geom_reads: Vec<TextGeomRead>,
     pub(crate) clear_secret: bool,
     pub(crate) text_flights: Vec<(String, String)>,
     /// `Tx::launch`: (source, destination).
@@ -312,6 +313,15 @@ impl Tx {
         self.pick_reads.push(PickRead { within, x, y, pick, f: Rc::new(std::cell::Cell::new(Some(f))) });
     }
 
+    /// Runs `f` right after this handler (before the next commit) with read-only geometry
+    /// queries over mounted text elements ([`TextGeom`](crate::TextGeom)).
+    pub fn text_geometry<S: 'static>(&mut self, f: impl FnOnce(&mut S, &crate::TextGeom<'_>, &mut Tx) + 'static) {
+        let f: TextGeomFn = Box::new(move |s, geom, tx| {
+            if let Some(s) = s.cast::<S>() { f(s, geom, tx); }
+        });
+        self.text_geom_reads.push(TextGeomRead { f: Rc::new(std::cell::Cell::new(Some(f))) });
+    }
+
     /// [`Runtime::invalidate_memos_by_prefix`](crate::Runtime::invalidate_memos_by_prefix) on
     /// this window, from a handler or `poll`: e.g. a plugin host evicting the subtrees an
     /// unloading library built.
@@ -325,7 +335,7 @@ impl Tx {
     /// Work only a frame carries out that changes its pixels without a model change: a scroll
     /// or a text flight. A `wake_after` only schedules.
     pub(crate) fn frame_work(&self) -> bool {
-        !self.pick_reads.is_empty() || !self.scroll_to.is_empty() || !self.scroll_bottom.is_empty() || !self.scroll_pages.is_empty() || !self.scroll_offsets.is_empty()
+        !self.pick_reads.is_empty() || !self.text_geom_reads.is_empty() || !self.scroll_to.is_empty() || !self.scroll_bottom.is_empty() || !self.scroll_pages.is_empty() || !self.scroll_offsets.is_empty()
             || !self.keep_on_screen.is_empty() || !self.text_flights.is_empty() || !self.launches.is_empty() || self.select.is_some()
     }
 

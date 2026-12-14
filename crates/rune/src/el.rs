@@ -183,6 +183,18 @@ impl PillStyle {
 }
 pub(crate) type InputPasteFn = Rc<dyn Fn(crate::states::States<'_>, &crate::ClipboardContent, &mut Tx) -> bool>;
 pub(crate) type PickFn = Box<dyn FnOnce(crate::states::States<'_>, Option<crate::Picked>, &mut Tx)>;
+pub(crate) type TextGeomFn = Box<dyn FnOnce(crate::states::States<'_>, &crate::TextGeom<'_>, &mut Tx)>;
+
+#[derive(Clone)]
+pub(crate) struct TextGeomRead {
+    pub(crate) f: Rc<std::cell::Cell<Option<TextGeomFn>>>,
+}
+impl TextGeomRead {
+    pub fn take(&self) -> Option<TextGeomFn> { self.f.take() }
+}
+impl std::fmt::Debug for TextGeomRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("TextGeomRead") }
+}
 
 #[derive(Clone)]
 pub(crate) struct PickRead {
