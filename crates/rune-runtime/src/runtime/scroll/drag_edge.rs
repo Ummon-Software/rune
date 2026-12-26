@@ -486,6 +486,7 @@ impl RuntimeCore {
             y: ly,
             dx,
             dy,
+            mods: self.kbd.held_mods,
             window: [x, y],
             screen: self.screen_at(x, y),
             velocity,

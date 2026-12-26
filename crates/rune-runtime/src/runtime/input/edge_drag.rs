@@ -125,6 +125,7 @@ impl RuntimeCore {
             data_xy: [0.0; 2],
             data_rect: [0.0; 4],
             clicks: 1,
+            mods: self.kbd.held_mods,
             cancelled,
             escaped,
             rtl: n.flow() == crate::el::Flow::Rtl,
@@ -132,7 +133,7 @@ impl RuntimeCore {
             window: [x, y],
             screen: self.screen_at(x, y),
             edge: Some(edge),
-            press_mods,
+            press_mods_bits: Drag::pack_mods(press_mods),
             velocity,
             time,
             frame_id: self.frame.active_frame_id(),
@@ -181,7 +182,7 @@ impl RuntimeCore {
                 self.frame.queue.push(Action::EdgeDrag(path, d));
             }
             Phase::Move => {
-                let Some((path, press_mods)) = self.pointer.touch.active_edge.as_ref().map(|a| (a.path.clone(), a.last_drag.press_mods)) else { return };
+                let Some((path, press_mods)) = self.pointer.touch.active_edge.as_ref().map(|a| (a.path.clone(), a.last_drag.press_mods())) else { return };
                 let live = self.live_index(&path).filter(|&i| {
                     self.allowed(i) && !self.node_disabled(i) && self.tree.node(i).handlers.edge_drags.as_deref().is_some_and(|e| e.get(edge).is_some())
                 });
@@ -217,7 +218,7 @@ impl RuntimeCore {
                     active.vel.velocity(event_time, runtime_now)
                 };
                 let d = match live {
-                    Some(i) => self.build_edge_drag(i, active.edge, Phase::Up, active.origin, pos, cancelled, false, active.last_drag.press_mods, velocity, time),
+                    Some(i) => self.build_edge_drag(i, active.edge, Phase::Up, active.origin, pos, cancelled, false, active.last_drag.press_mods(), velocity, time),
                     None => {
                         let (dx, dy) = (pos.0 - active.origin.0, pos.1 - active.origin.1);
                         Drag {
@@ -226,6 +227,7 @@ impl RuntimeCore {
                             y: active.last_drag.start_y + dy,
                             dx,
                             dy,
+                            mods: self.kbd.held_mods,
                             cancelled: true,
                             escaped: false,
                             window: [pos.0, pos.1],
@@ -268,7 +270,7 @@ impl RuntimeCore {
         let time = active.vel.clock_for(self.pointer.touch.event_time, self.input_clock());
         let d = match live {
             Some(i) if self.tree.built || self.tree.built_id_at(i) == Some(self.tree.node(i).id) => {
-                self.build_edge_drag(i, active.edge, Phase::Up, active.origin, pos, true, escaped, active.last_drag.press_mods, [0.0; 2], time)
+                self.build_edge_drag(i, active.edge, Phase::Up, active.origin, pos, true, escaped, active.last_drag.press_mods(), [0.0; 2], time)
             }
             _ => {
                 let (dx, dy) = (pos.0 - active.origin.0, pos.1 - active.origin.1);
@@ -278,6 +280,7 @@ impl RuntimeCore {
                     y: active.last_drag.start_y + dy,
                     dx,
                     dy,
+                    mods: self.kbd.held_mods,
                     cancelled: true,
                     escaped,
                     window: [pos.0, pos.1],

@@ -23,6 +23,7 @@ impl RuntimeCore {
             data_xy: [0.0; 2],
             data_rect: [0.0; 4],
             clicks,
+            mods: self.kbd.held_mods,
             cancelled: false,
             escaped: false,
             rtl: n.flow() == crate::el::Flow::Rtl,
@@ -30,7 +31,7 @@ impl RuntimeCore {
             window: [x, y],
             screen: self.screen_at(x, y),
             edge: None,
-            press_mods: self.kbd.held_mods,
+            press_mods_bits: Drag::pack_mods(self.kbd.held_mods),
             velocity: [0.0; 2],
             time: self.event_time_for(touch),
             frame_id: self.frame.active_frame_id(),
@@ -654,7 +655,7 @@ impl RuntimeCore {
                 self.frame.queue.push_press(
                     Action::Drag(
                         node_path,
-                        Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), velocity: self.sample_drag_velocity(&vel), time: self.sample_drag_time(&vel), frame_id: self.frame.active_frame_id(), telemetry: self.pointer.drag_telemetry(d.telemetry), ..d },
+                        Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, mods: self.kbd.held_mods, window: [x, y], screen: self.screen_at(x, y), velocity: self.sample_drag_velocity(&vel), time: self.sample_drag_time(&vel), frame_id: self.frame.active_frame_id(), telemetry: self.pointer.drag_telemetry(d.telemetry), ..d },
                         button,
                     ),
                     activation,
@@ -687,7 +688,7 @@ impl RuntimeCore {
         if has_drag {
             let (dx, dy) = (x - at.0, y - at.1);
             let [lx, ly] = self.to_local(i, x, y);
-            self.frame.queue.push_press(Action::Drag(self.tree.node(i).path.clone(), Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, window: [x, y], screen: self.screen_at(x, y), velocity: self.sample_drag_velocity(&vel), time: self.sample_drag_time(&vel), frame_id: self.frame.active_frame_id(), telemetry: self.pointer.drag_telemetry(d.telemetry), ..d }, button), activation);
+            self.frame.queue.push_press(Action::Drag(self.tree.node(i).path.clone(), Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, mods: self.kbd.held_mods, window: [x, y], screen: self.screen_at(x, y), velocity: self.sample_drag_velocity(&vel), time: self.sample_drag_time(&vel), frame_id: self.frame.active_frame_id(), telemetry: self.pointer.drag_telemetry(d.telemetry), ..d }, button), activation);
         }
         // A press that travelled past `CLICK_SLOP` (mouse) or `TOUCH_SLOP` (touch) latched
         // `moved = true` in `move_pointer`: even if it returns before release, it is a drag.

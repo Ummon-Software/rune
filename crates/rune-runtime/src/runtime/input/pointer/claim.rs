@@ -385,7 +385,7 @@ impl RuntimeCore {
         };
         let screen = self.screen_at(x, y);
         let telemetry = self.pointer.drag_telemetry(prev_drag.telemetry);
-        let d = Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, cancelled: true, escaped: false, window: [x, y], screen, velocity: [0.0; 2], time, frame_id: self.frame.active_frame_id(), telemetry, ..prev_drag };
+        let d = Drag { phase: Phase::Up, x: lx, y: ly, dx, dy, mods: self.kbd.held_mods, cancelled: true, escaped: false, window: [x, y], screen, velocity: [0.0; 2], time, frame_id: self.frame.active_frame_id(), telemetry, ..prev_drag };
         self.stop_drag_edge_scroll();
         self.pointer.push_drag_gone(path, handler);
         self.frame.queue.push_press(Action::Drag(node_path, d, button), activation);
@@ -423,7 +423,7 @@ impl RuntimeCore {
             .pointer
             .press
             .held()
-            .map(|h| (h.at, h.touch, h.activation, h.drag.press_mods, h.drag.time))
+            .map(|h| (h.at, h.touch, h.activation, h.drag.press_mods_bits, h.drag.time))
         {
             if !touch {
                 let Some((ci, only_axis)) = self.mouse_claim_target() else { return false };
@@ -439,7 +439,7 @@ impl RuntimeCore {
             }
             self.queue_cancelled_held_drag();
             let path = self.tree.node(ai).path.clone();
-            let down = Drag { press_mods, time: down_time, ..self.down_drag(ai, at.0, at.1, 1, touch) };
+            let down = Drag { press_mods_bits: press_mods, time: down_time, ..self.down_drag(ai, at.0, at.1, 1, touch) };
             let Some(held) = self.pointer.press.held_mut() else { return false };
             held.path = path.to_string();
             held.drag = down;
@@ -463,7 +463,7 @@ impl RuntimeCore {
         let press_mods = self.pointer.touch.down_mods;
         let down_time = self.pointer.touch.down_time;
         let path = self.tree.node(ai).path.clone();
-        let down = Drag { press_mods, time: down_time, ..self.down_drag(ai, at.0, at.1, 1, true) };
+        let down = Drag { press_mods_bits: Drag::pack_mods(press_mods), time: down_time, ..self.down_drag(ai, at.0, at.1, 1, true) };
         self.pointer.note_primary_down(true);
         let mut held = capture::Held::new(path.to_string(), down, crate::PointerButton::Primary, at, now, false, None)
             .drag_handler(Some(handler))

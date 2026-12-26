@@ -112,6 +112,8 @@ pub struct Drag {
     /// interval and 4 pt of the one before. A press that drags past 4 pt ends the run. A text
     /// view selects by words on 2 and lines on 3, and extends by them as the drag moves.
     pub clicks: u32,
+    /// Modifier keys held during this pointer gesture.
+    pub mods: crate::Mods,
     #[doc(hidden)] pub cancelled: bool,
     pub escaped: bool,
     /// Resolved layout flow of the dragged element (`Flow::Rtl`).
@@ -124,8 +126,8 @@ pub struct Drag {
     #[doc(hidden)] pub screen: Option<(i32, i32)>,
     /// The window edge an [`El::on_edge_drag`] swipe started from (`None` for [`El::on_drag`]).
     #[doc(hidden)] pub edge: Option<SwipeEdge>,
-    /// The keyboard modifiers held when the press that started this gesture arrived.
-    #[doc(hidden)] pub press_mods: crate::Mods,
+    /// The keyboard modifiers held when the press that started this gesture arrived (packed bits).
+    #[doc(hidden)] pub press_mods_bits: u8,
     /// Pointer velocity in logical window points per second (`[0.0, 0.0]` on `Phase::Down`).
     #[doc(hidden)] pub velocity: [f32; 2],
     /// Event timestamp in seconds on the gesture's steady clock.
@@ -262,8 +264,30 @@ impl Drag {
     /// assert_eq!(rt.state, Some(shift));
     /// ```
     #[inline]
+    #[doc(hidden)]
+    #[inline]
+    pub const fn pack_mods(m: crate::Mods) -> u8 {
+        (m.shift as u8)
+            | ((m.cmd as u8) << 1)
+            | ((m.alt as u8) << 2)
+            | ((m.ctrl as u8) << 3)
+            | ((m.logo as u8) << 4)
+    }
+
+    #[doc(hidden)]
+    #[inline]
+    pub const fn unpack_mods(bits: u8) -> crate::Mods {
+        crate::Mods {
+            shift: (bits & 1) != 0,
+            cmd: (bits & 2) != 0,
+            alt: (bits & 4) != 0,
+            ctrl: (bits & 8) != 0,
+            logo: (bits & 16) != 0,
+        }
+    }
+
     pub fn press_mods(&self) -> crate::Mods {
-        self.press_mods
+        Self::unpack_mods(self.press_mods_bits)
     }
 
     /// Pointer velocity in logical window points per second (`+x` right, `+y` down).
