@@ -667,7 +667,7 @@ impl Measurement<'_> {
             };
             self.app_drag_read = cx.app_drag_read.get();
             self.layout_reads = cx.layout_reads.take();
-            for read in replayed.layout { layout_read::note_read_at(&mut self.layout_reads, &read.key, read.same, read.at); }
+            for read in replayed.layout { layout_read::note_read_entry(&mut self.layout_reads, read); }
 
             let mut taffy = self.take_or_alloc_layout();
             if !self.tree.topo_is_synced() {

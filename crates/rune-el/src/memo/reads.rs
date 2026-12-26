@@ -5,8 +5,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::runtime::layout_read::{
-    LayoutRects, SELECTION, Same, TOUCH_SELECTION, anchor_key, boxes_moved, field_selection_key,
-    field_selection_of, moved, note_read, seen_placement, seen_rect, touch_selection_moved,
+    LayoutRects, SELECTION, Same, TOUCH_SELECTION, TextCaretQuery, anchor_key, boxes_moved,
+    field_selection_key, field_selection_of, moved, note_read, note_text_caret_at, seen_placement,
+    seen_rect, touch_selection_moved,
 };
 
 use super::SCOPES;
@@ -19,7 +20,8 @@ mod dep_scratch;
     read_external_generation,
     read_field_selection, read_keyboard_inset, read_keyboard_resizes_viewport, record_keyboard_shift, read_layout, read_layout_with,
     read_network_status, read_popup_open, read_selection, read_shader_status,
-    read_shortcuts_inhibit_status, read_system_chrome, read_system_screen_reader, read_touch_selection,
+    read_shortcuts_inhibit_status, read_system_chrome, read_system_screen_reader, read_text_caret,
+    read_touch_selection,
     read_unoccluded_viewport_size, read_visible_viewport, read_wall_wake, read_window_focused,
     read_window_height, read_window_size, read_window_width,
 };
@@ -39,6 +41,8 @@ pub use api::{
     LayoutWith(Rc<str>, Same, Option<[f32; 4]>),
     /// A `Cx::anchor_placement` read, and the resolved placement it returned.
     AnchorPlacement(Rc<str>, Option<(crate::Side, crate::Align)>),
+    /// A `Cx::text_caret` read, and the local caret rect it was given.
+    TextCaret(TextCaretQuery, Option<[f32; 4]>),
     /// A `Cx::selection_rects` read, and the boxes it returned.
     Selection(Rc<[[f32; 4]]>),
     /// A `Cx::field_selection_rects` read: the key, and the boxes it returned.
@@ -97,6 +101,7 @@ impl PartialEq for Read {
             (Read::Caret(a, x), Read::Caret(b, y)) | (Read::Layout(a, x), Read::Layout(b, y)) => a == b && x == y,
             (Read::LayoutWith(a, f, x), Read::LayoutWith(b, g, y)) => a == b && f.is(g) && x == y,
             (Read::AnchorPlacement(a, x), Read::AnchorPlacement(b, y)) => a == b && x == y,
+            (Read::TextCaret(a, x), Read::TextCaret(b, y)) => a == b && x == y,
             (Read::Selection(a), Read::Selection(b)) => a == b,
             (Read::FieldSelection(a, x), Read::FieldSelection(b, y)) => a == b && x == y,
             (Read::TouchSelection(a), Read::TouchSelection(b)) => a == b,
@@ -142,6 +147,7 @@ impl Seen {
             Read::Layout(key, rect) => !moved(*rect, seen_rect(&self.layout, key)),
             Read::LayoutWith(key, same, rect) => !same.moved(*rect, seen_rect(&self.layout, key)),
             Read::AnchorPlacement(key, p) => seen_placement(&self.layout, key) == *p,
+            Read::TextCaret(q, rect) => !moved(*rect, self.layout.seen_text_caret(&q.key, q.byte, q.affinity)),
             Read::Selection(boxes) => !boxes_moved(boxes, &self.layout.selection),
             Read::FieldSelection(key, boxes) => !boxes_moved(boxes, field_selection_of(&self.layout.field_selection, key)),
             Read::TouchSelection(snap) => !touch_selection_moved(snap.as_ref(), self.layout.touch_selection.as_deref()),
@@ -186,6 +192,7 @@ impl Seen {
             Read::Layout(k, _) => note_read(&mut replayed.layout, k, None),
             Read::LayoutWith(k, same, _) => note_read(&mut replayed.layout, k, Some(same.clone())),
             Read::AnchorPlacement(k, _) => note_read(&mut replayed.layout, &anchor_key(k), None),
+            Read::TextCaret(q, _) => note_text_caret_at(&mut replayed.layout, &q.key, q.byte, q.affinity, None),
             Read::Selection(_) => note_read(&mut replayed.layout, SELECTION, None),
             Read::FieldSelection(k, _) => note_read(&mut replayed.layout, &field_selection_key(k), None),
             Read::TouchSelection(_) => note_read(&mut replayed.layout, TOUCH_SELECTION, None),

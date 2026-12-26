@@ -140,6 +140,7 @@ pub use rest::{
 #[doc(hidden)] pub use shared_state::SharedState;
 #[doc(hidden)] pub mod subtree_capture;
 #[doc(hidden)] pub mod system_settings;
+mod text_geom;
 #[doc(hidden)] pub mod tooling_hooks;
 #[doc(hidden)] pub mod turn;
 #[doc(hidden)] pub mod types;
@@ -297,6 +298,7 @@ pub use input::focus::access_keys::{focus_target_key_matches, has_native_menubar
 #[doc(hidden)] pub use frame::scene_setup::push_scene_window_any;
 #[doc(hidden)] pub use frame::scene_setup::{SceneSetup, with_scene_clock, with_scene_setup, with_scene_setup_windows};
 pub use elements::{ClickError, ElementDetails, ElementInfo, FlexAlign, FlexInfo, FlexJustify, FrameDamage, LayoutNode, MatchedHandover, Occluder, OverflowKind, OverflowWarning, Pose, PresentedDamage, ResolvedTextStyle, RoleQueryError, TextHit};
+pub use rune_el::runtime::{TextAffinity, TextGeom, TextGeomHit, TextLineMove};
 pub use panic_recovery::{PanicPhase, PanicReport, panic_boundary};
 pub use pick::{Pick, Picked};
 #[cfg(debug_assertions)]

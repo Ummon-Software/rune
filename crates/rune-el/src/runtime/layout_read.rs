@@ -141,10 +141,21 @@ impl Same {
     }
 }
 
-/// One layout read a view made: the element's key, and what of its rect the view depends on.
+/// Typed target for a [`Cx::text_caret`](crate::Cx::text_caret) layout read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[doc(hidden)] pub struct TextCaretQuery {
+    pub key: String,
+    pub byte: usize,
+    pub affinity: crate::TextAffinity,
+}
+
+/// One layout read a view made: the element's key, optional text-caret query, and what of its
+/// rect the view depends on.
 #[derive(Clone)]
 #[doc(hidden)] pub struct LayoutRead {
     pub key: String,
+    /// When `Some`, reads the local caret rect of rich text element `key` at `(byte, affinity)`.
+    #[doc(hidden)] pub caret: Option<(usize, crate::TextAffinity)>,
     /// The `layout_with` function's check, or `None` for the whole rect (`Cx::layout`).
     #[doc(hidden)] pub same: Option<Same>,
     /// Where the view called the `Cx` read, for the debug scroll-commit warning.
@@ -172,12 +183,35 @@ impl LayoutRead {
 
 /// [`note_read`] of a read made at `at`.
 #[doc(hidden)] pub fn note_read_at(reads: &mut LayoutReads, key: &str, same: Option<Same>, at: Option<&'static std::panic::Location<'static>>) {
-    let counted = reads.iter().any(|r| r.key == key && match (&r.same, &same) {
+    let counted = reads.iter().any(|r| r.caret.is_none() && r.key == key && match (&r.same, &same) {
         (None, None) => true,
         (Some(a), Some(b)) => a.is(b),
         _ => false,
     });
-    if !counted { reads.push(LayoutRead { key: key.to_owned(), same, at }); }
+    if !counted { reads.push(LayoutRead { key: key.to_owned(), caret: None, same, at }); }
+}
+
+/// Counts a typed [`Cx::text_caret`](crate::Cx::text_caret) read in `reads`.
+#[doc(hidden)] pub fn note_text_caret_at(
+    reads: &mut LayoutReads,
+    key: &str,
+    byte: usize,
+    affinity: crate::TextAffinity,
+    at: Option<&'static std::panic::Location<'static>>,
+) {
+    let target = Some((byte, affinity));
+    if !reads.iter().any(|r| r.caret == target && r.key == key) {
+        reads.push(LayoutRead { key: key.to_owned(), caret: target, same: None, at });
+    }
+}
+
+/// Replays an existing `LayoutRead` entry into `reads` without duplicating it.
+#[doc(hidden)] pub fn note_read_entry(reads: &mut LayoutReads, read: LayoutRead) {
+    if let Some((byte, aff)) = read.caret {
+        note_text_caret_at(reads, &read.key, byte, aff, read.at);
+    } else {
+        note_read_at(reads, &read.key, read.same, read.at);
+    }
 }
 
 /// What each key a view read resolved to, as last given to the view, resolved anchor placements
@@ -188,9 +222,51 @@ impl LayoutRead {
 #[doc(hidden)] pub struct LayoutRects {
     #[doc(hidden)] pub rects: Rc<HashMap<String, Option<[f32; 4]>>>,
     #[doc(hidden)] pub placements: Rc<HashMap<String, Option<(crate::Side, crate::Align)>>>,
+    #[doc(hidden)] pub text_carets: Rc<Vec<(TextCaretQuery, Option<[f32; 4]>)>>,
     pub selection: Rc<[[f32; 4]]>,
     #[doc(hidden)] pub field_selection: FieldSelection,
     pub touch_selection: Option<Rc<crate::TouchSelectionSnapshot>>,
+}
+
+impl LayoutRects {
+    #[doc(hidden)] pub fn seen_text_caret(&self, key: &str, byte: usize, affinity: crate::TextAffinity) -> Option<[f32; 4]> {
+        self.text_carets
+            .iter()
+            .find(|(q, _)| q.byte == byte && q.affinity == affinity && q.key == key)
+            .and_then(|(_, r)| *r)
+    }
+
+    #[doc(hidden)] pub fn has_text_caret(&self, key: &str, byte: usize, affinity: crate::TextAffinity) -> bool {
+        self.text_carets
+            .iter()
+            .any(|(q, _)| q.byte == byte && q.affinity == affinity && q.key == key)
+    }
+
+    #[doc(hidden)] pub fn set_text_caret(
+        &mut self,
+        key: &str,
+        byte: usize,
+        affinity: crate::TextAffinity,
+        rect: Option<[f32; 4]>,
+    ) {
+        if let Some((_, existing)) = self
+            .text_carets
+            .iter()
+            .find(|(q, _)| q.byte == byte && q.affinity == affinity && q.key == key)
+            && *existing == rect
+        {
+            return;
+        }
+        let carets = Rc::make_mut(&mut self.text_carets);
+        if let Some((_, seen)) = carets
+            .iter_mut()
+            .find(|(q, _)| q.byte == byte && q.affinity == affinity && q.key == key)
+        {
+            *seen = rect;
+        } else {
+            carets.push((TextCaretQuery { key: key.to_owned(), byte, affinity }, rect));
+        }
+    }
 }
 
 impl std::ops::Deref for LayoutRects {
@@ -455,6 +531,20 @@ impl cx::CxCore {
         let placement = seen_placement(&self.layout, key);
         crate::memo::read_anchor_placement(key, placement);
         placement
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    #[doc(hidden)] pub fn text_caret(&self, key: &str, byte: usize, affinity: crate::TextAffinity) -> Option<[f32; 4]> {
+        note_text_caret_at(
+            &mut self.layout_reads.borrow_mut(),
+            key,
+            byte,
+            affinity,
+            debug_caller(),
+        );
+        let rect = self.layout.seen_text_caret(key, byte, affinity);
+        crate::memo::read_text_caret(key, byte, affinity, rect);
+        rect
     }
 }
 

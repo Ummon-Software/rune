@@ -324,7 +324,7 @@ impl Measurement<'_> {
         self.shortcuts_inhibit_status_read |=
             reads.shortcuts_inhibit || replayed.shortcuts_inhibit_status;
         for read in extra_layout_reads.drain(..).chain(replayed.layout) {
-            layout_read::note_read_at(&mut self.layout_reads, &read.key, read.same, read.at);
+            layout_read::note_read_entry(&mut self.layout_reads, read);
         }
 
         let scale = self.env.scale;

@@ -203,6 +203,8 @@ tx_cold_fields! {
             /// `Tx::grow_visible_tail_from`: (stack, row, panel).
             tail_rooms: Vec<(String, String, String)>,
             pick_reads: Vec<PickRead>,
+            /// Deferred post-layout text geometry reads (`Tx::text_geometry`).
+            text_geom_reads: Vec<crate::runtime::TextGeomRead>,
             /// `Tx::read_gpu_resources`: on-demand renderer GPU byte breakdown callbacks.
             gpu_resource_reads: Vec<GpuResourcesRead>,
             /// `Tx::prewarm_shader` / `Tx::prewarm_shaders`: custom element shaders to compile
@@ -550,6 +552,7 @@ impl TxCold {
             || !self.text_flights.is_empty()
             || !self.launches.is_empty()
             || !self.pick_reads.is_empty()
+            || !self.text_geom_reads.is_empty()
             || !self.highlight_reads.is_empty()
             || !self.subtree_captures.is_empty()
             || !self.haptics.is_empty()

@@ -435,6 +435,27 @@ impl RuntimeCore {
             }
             if flush_read_deferred && !self.layout_reads_moved_peek() { self.commit.layout_seen.pending_unprompted_scroll_read = false; flush_read_deferred = false; }
         }
+        // Deferred text-geometry reads run strictly after this frame's layout commit so
+        // callers always inspect current layout without rebuilding the view mid-dispatch.
+        if tx.cold().is_some_and(|c| !c.text_geom_reads.is_empty()) {
+            if self.commit.commits == 0 {
+                let deferred = tx.take_cold(|c| &mut c.text_geom_reads);
+                self.frame.pending.cold_mut().text_geom_reads.extend(deferred);
+            } else if self.run_text_geom_reads(app, &mut tx) {
+                end_of_frame.extend_from(&mut tx);
+                self.latch_requests(app, &mut tx);
+                self.schedule_tx_wakes(&mut tx);
+                if self.commit.dirty {
+                    self.commit_for(
+                        app,
+                        &Tx { commit: Commit::Instant, ..Tx::default() },
+                        CommitWhy::DIRTY,
+                    );
+                    let _motion = StageGuard::enter(FrameStage::Motion);
+                    self.apply_keeps(app);
+                }
+            }
+        }
         self.kbd.pending_nav_key = false;
         self.finish_deferred_field_menu(app, &mut tx, Some(&mut end_of_frame));
         self.finish_deferred_popup_menu(app, &mut tx, Some(&mut end_of_frame));

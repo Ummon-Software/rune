@@ -19,6 +19,7 @@
 #[doc(hidden)] pub mod scroll;
 #[doc(hidden)] pub use scroll::{offset as scroll_offset, reveal as scroll_reveal, watch as scroll_watch};
 #[doc(hidden)] pub mod selection_rects;
+#[doc(hidden)] pub mod text_geom;
 #[doc(hidden)] pub mod text_marks;
 #[doc(hidden)] pub mod text_selection;
 #[doc(hidden)] pub mod toolbar;
@@ -55,6 +56,8 @@ pub use pointer_lock::RawPointerInput;
 #[doc(hidden)] pub use scroll_offset::{ScrollKeyAnchor, ScrollRequest};
 #[doc(hidden)] pub use scroll_reveal::ScrollReveal;
 #[doc(hidden)] pub use scroll_watch::scroll_watch_state;
+pub use text_geom::{TextAffinity, TextGeom, TextGeomHit, TextLineMove};
+#[doc(hidden)] pub use text_geom::{TextGeomBackend, TextGeomFn, TextGeomRead};
 pub use text_marks::TextMark;
 pub use text_selection::{
     SelectedText, SelectionChange, TextSelection, VirtualDocumentCopyRange, VirtualDocumentEndpoint,

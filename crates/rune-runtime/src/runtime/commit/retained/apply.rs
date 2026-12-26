@@ -163,7 +163,7 @@ pub(super) fn run_splice_builders(
             reads.network |= child_cx.network_status_read.get();
             reads.shortcuts_inhibit |= child_cx.shortcuts_inhibit_status_read.get();
             for read in child_cx.layout_reads.into_inner() {
-                layout_read::note_read_at(ctx.extra_layout_reads, &read.key, read.same, read.at);
+                layout_read::note_read_entry(ctx.extra_layout_reads, read);
             }
             #[cfg(debug_assertions)]
             {

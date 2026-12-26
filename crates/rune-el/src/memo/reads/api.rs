@@ -167,6 +167,16 @@ use crate::runtime::layout_read::{encode_user_key, scoped_key, size, window_key}
     record(|| Read::AnchorPlacement(Rc::from(key), placement));
 }
 
+/// Records a `Cx::text_caret` read for the memo building, if any.
+#[doc(hidden)] pub fn read_text_caret(
+    key: &str,
+    byte: usize,
+    affinity: crate::TextAffinity,
+    rect: Option<[f32; 4]>,
+) {
+    record(|| Read::TextCaret(TextCaretQuery { key: key.to_owned(), byte, affinity }, rect));
+}
+
 /// [`Cx::layout`](crate::Cx::layout) for a component that builds inside a view without taking
 /// [`Cx`](crate::Cx); `None` outside a view build.
 pub fn layout(key: &str) -> Option<[f32; 4]> {

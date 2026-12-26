@@ -499,6 +499,24 @@ impl Tx {
         self.push_text_line(key.into(), byte, Box::new(move |s, line, tx| f(StateAccess::new(s), line, tx)));
     }
 
+    /// Schedules `f` to run once after this frame's layout commit with read-only geometry
+    /// queries over mounted text elements ([`TextGeom`](crate::TextGeom)).
+    ///
+    /// Reads run strictly after layout rather than mid-dispatch, so `TextGeom` always sees
+    /// the current frame's layout (including edits applied earlier in the frame) without
+    /// rebuilding the view re-entrantly. State mutations made by `f` settle in the same frame
+    /// before scroll-into-view requests execute; any nested `text_geometry` call scheduled
+    /// inside `f` defers to the next frame.
+    #[inline] pub fn text_geometry<S: 'static>(
+        &mut self,
+        f: impl FnOnce(&mut S, &crate::TextGeom<'_>, &mut Tx) + 'static,
+    ) {
+        let f: crate::runtime::TextGeomFn = Box::new(move |s, geom, tx| {
+            if let Some(s) = s.cast::<S>() { f(s, geom, tx); }
+        });
+        self.cold_mut().text_geom_reads.push(crate::runtime::TextGeomRead::new(f));
+    }
+
     /// Read the current scroll anchor `(raw_row_key, offset)` of the live virtual list named
     /// `list_key` (a bare key or scoped key path such as `"pane/rows"`), covering
     /// [`El::virtual_rows`](crate::El::virtual_rows),

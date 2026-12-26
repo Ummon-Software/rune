@@ -360,6 +360,7 @@ fn cold_layout_seen_caps_lru_and_rest_or_clear_memo_flushes_cold() {
         seen.rects.insert(key.clone(), rect);
         seen.reads = vec![LayoutRead {
             key,
+            caret: None,
             same: None,
             at: None,
         }];
@@ -386,6 +387,7 @@ fn cold_layout_seen_caps_lru_and_rest_or_clear_memo_flushes_cold() {
             .insert(key.clone(), Some((Side::Bottom, Align::Start)));
         seen.reads = vec![LayoutRead {
             key: anchor_key(&key),
+            caret: None,
             same: None,
             at: None,
         }];

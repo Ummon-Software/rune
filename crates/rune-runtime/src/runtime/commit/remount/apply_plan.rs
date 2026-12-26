@@ -489,7 +489,7 @@ impl Measurement<'_> {
             });
         }
         for read in replayed.layout {
-            layout_read::note_read_at(&mut self.layout_reads, &read.key, read.same, read.at);
+            layout_read::note_read_entry(&mut self.layout_reads, read);
         }
 
         let mut remount_uniform_grid: Option<(NodeId, u64, u32)> = None;

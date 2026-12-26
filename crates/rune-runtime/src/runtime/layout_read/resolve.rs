@@ -194,19 +194,32 @@ impl RuntimeCore {
             None => { self.tree.prepare_key_index(self.commit.commit_gen(), reads.len()); self.tree.key_index_at(self.commit.commit_gen()) }
         };
         let present_only = pass.is_some();
-        let now: Vec<Option<[f32; 4]>> = reads.iter().map(|r| self.layout_of_opt(nodes, index, &r.key, present_only)).collect();
-        let now_placements = reads.iter().any(|r| r.key.starts_with(ANCHOR)).then(|| {
-            reads.iter().map(|r| r.key.strip_prefix(ANCHOR).and_then(|k| self.anchor_placement_of_opt(nodes, index, k, pass.is_none()))).collect::<Vec<_>>()
+        let check_exiting = pass.is_none();
+        let now: Vec<Option<[f32; 4]>> = reads
+            .iter()
+            .map(|r| {
+                if let Some((byte, aff)) = r.caret {
+                    self.text_caret_local_in_tree(index, &r.key, byte, aff, check_exiting)
+                } else {
+                    self.layout_of_opt(nodes, index, &r.key, present_only)
+                }
+            })
+            .collect();
+        let now_placements = reads.iter().any(|r| r.caret.is_none() && r.key.starts_with(ANCHOR)).then(|| {
+            reads.iter().map(|r| {
+                if r.caret.is_some() { return None; }
+                r.key.strip_prefix(ANCHOR).and_then(|k| self.anchor_placement_of_opt(nodes, index, k, pass.is_none()))
+            }).collect::<Vec<_>>()
         });
-        let boxes = reads.iter().any(|r| r.key == SELECTION).then(|| match pass {
+        let boxes = reads.iter().any(|r| r.caret.is_none() && r.key == SELECTION).then(|| match pass {
             Some(ranges) => self.selection_boxes_in_tree(ranges),
             None => self.selection_boxes(),
         });
-        let field_boxes = reads.iter().any(|r| field_selection_read_key(&r.key).is_some())
+        let field_boxes = reads.iter().any(|r| r.caret.is_none() && field_selection_read_key(&r.key).is_some())
             .then(|| self.field_selection_boxes_in_tree());
-        let field_bounds = reads.iter().any(|r| field_selection_bounds_read_key(&r.key).is_some())
+        let field_bounds = reads.iter().any(|r| r.caret.is_none() && field_selection_bounds_read_key(&r.key).is_some())
             .then(|| self.field_selection_bounds_in_tree());
-        let touch_selection = reads.iter().any(|r| r.key == TOUCH_SELECTION).then(|| {
+        let touch_selection = reads.iter().any(|r| r.caret.is_none() && r.key == TOUCH_SELECTION).then(|| {
             self.touch_selection_snapshot_in_tree(pass).map(Rc::new)
         });
         // The first commit's layout, checking rects the last launch read (`layout_seed`).
@@ -214,18 +227,21 @@ impl RuntimeCore {
         let field_moved = field_boxes.as_ref().is_some_and(|now_fs| {
             self.commit.layout_seen.field_selection_changed_for_keys(
                 now_fs,
-                reads.iter().filter_map(|r| field_selection_read_key(&r.key)),
+                reads.iter().filter(|r| r.caret.is_none()).filter_map(|r| field_selection_read_key(&r.key)),
             )
         });
         let field_bounds_moved = field_bounds.as_ref().is_some_and(|now_fb| {
             self.commit.layout_seen.field_selection_bounds_changed_for_keys(
                 now_fb,
-                reads.iter().filter_map(|r| field_selection_bounds_read_key(&r.key)),
+                reads.iter().filter(|r| r.caret.is_none()).filter_map(|r| field_selection_bounds_read_key(&r.key)),
             )
         });
         let rects = &mut self.commit.layout_seen.rects;
         let moved = reads.iter().enumerate().position(|(idx, r)| {
-            if is_field_selection_read_key(&r.key) {
+            if let Some((byte, aff)) = r.caret {
+                !rects.has_text_caret(&r.key, byte, aff)
+                    || r.moved(rects.seen_text_caret(&r.key, byte, aff), now[idx])
+            } else if is_field_selection_read_key(&r.key) {
                 false
             } else if let Some(k) = r.key.strip_prefix(ANCHOR) {
                 let p = now_placements.as_ref().and_then(|v| v[idx]);
@@ -245,7 +261,7 @@ impl RuntimeCore {
             || touch_moved;
         if commit && seed && moved.is_some() {
             for (r, rect) in reads.iter().zip(&now) {
-                if r.key == SELECTION || r.key == TOUCH_SELECTION || r.key.starts_with(ANCHOR) || is_field_selection_read_key(&r.key) { continue; }
+                if r.caret.is_some() || r.key == SELECTION || r.key == TOUCH_SELECTION || r.key.starts_with(ANCHOR) || is_field_selection_read_key(&r.key) { continue; }
                 let seeded = rects.get(&r.key).copied();
                 if seeded.is_none_or(|old| r.moved(old, *rect)) { layout_seed::log_moved(&r.key, seeded, *rect); }
             }
@@ -265,6 +281,10 @@ impl RuntimeCore {
             }
             if let Some(ts) = touch_selection { rects.touch_selection = ts; }
             for (idx, (r, rect)) in reads.iter().zip(now).enumerate() {
+                if let Some((byte, aff)) = r.caret {
+                    rects.set_text_caret(&r.key, byte, aff, rect);
+                    continue;
+                }
                 if is_field_selection_read_key(&r.key) { continue; }
                 if let Some(k) = r.key.strip_prefix(ANCHOR) {
                     let p = now_placements.as_ref().and_then(|v| v[idx]);
@@ -314,7 +334,8 @@ impl RuntimeCore {
             .iter()
             .any(|r| field_selection_bounds_read_key(&r.key).is_some());
         let len = self.commit.layout_seen.rects.len()
-            + self.commit.layout_seen.rects.placements.len();
+            + self.commit.layout_seen.rects.placements.len()
+            + self.commit.layout_seen.rects.text_carets.len();
         if len == 0 && !has_field_sel && !has_field_bounds {
             return;
         }
@@ -347,6 +368,21 @@ impl RuntimeCore {
                 if !placement_updates.is_empty() {
                     let placements = Rc::make_mut(&mut self.commit.layout_seen.rects.placements);
                     for (k, p) in placement_updates { if let Some(seen) = placements.get_mut(&k) { *seen = p; } }
+                }
+            }
+            if !self.commit.layout_seen.rects.text_carets.is_empty() {
+                let mut caret_updates: Vec<(usize, Option<[f32; 4]>)> = Vec::new();
+                for (idx, (q, seen)) in self.commit.layout_seen.rects.text_carets.iter().enumerate() {
+                    let now = self.text_caret_local_in_tree(index, &q.key, q.byte, q.affinity, true);
+                    if *seen != now {
+                        caret_updates.push((idx, now));
+                    }
+                }
+                if !caret_updates.is_empty() {
+                    let carets = Rc::make_mut(&mut self.commit.layout_seen.rects.text_carets);
+                    for (idx, rect) in caret_updates {
+                        carets[idx].1 = rect;
+                    }
                 }
             }
             if self.commit.layout_seen.rects.contains_key(SELECTION) {
@@ -459,6 +495,9 @@ impl LayoutSeen {
         let mut has_field_selection_bounds = false;
         let mut has_touch_selection = false;
         for r in &self.reads {
+            if r.caret.is_some() {
+                continue;
+            }
             if field_selection_read_key(&r.key).is_some() {
                 has_field_selection = true;
             } else if field_selection_bounds_read_key(&r.key).is_some() {
@@ -523,11 +562,31 @@ impl LayoutSeen {
             self.rects.touch_selection = None;
         }
 
+        if !self.rects.text_carets.is_empty()
+            && self.rects.text_carets.iter().any(|(q, _)| {
+                !self.reads.iter().any(|r| r.caret == Some((q.byte, q.affinity)) && r.key == q.key)
+            })
+        {
+            Rc::make_mut(&mut self.rects.text_carets).retain(|(q, _)| {
+                self.reads.iter().any(|r| r.caret == Some((q.byte, q.affinity)) && r.key == q.key)
+            });
+        }
+
         settle_retention_entries(
             &mut self.rects.rects,
             &mut self.rect_retention,
             &SettlePolicy { seq, env_changed, cap: COLD_LAYOUT_RECTS_CAP, skip_keys: &[SELECTION, TOUCH_SELECTION], skip_field_bounds: true },
         );
+        if !self.rects.text_carets.is_empty()
+            && self.rects.text_carets.iter().any(|(q, _)| {
+                !self.reads.iter().any(|r| r.caret == Some((q.byte, q.affinity)) && r.key == q.key)
+            })
+        {
+            Rc::make_mut(&mut self.rects.text_carets).retain(|(q, _)| {
+                self.reads.iter().any(|r| r.caret == Some((q.byte, q.affinity)) && r.key == q.key)
+            });
+        }
+
         settle_retention_entries(
             &mut self.rects.placements,
             &mut self.placement_retention,

@@ -64,6 +64,7 @@ impl RuntimeCore {
             .flatten()
             .filter(|cold| {
                 !cold.pick_reads.is_empty()
+                    || !cold.text_geom_reads.is_empty()
                     || !cold.highlight_reads.is_empty()
                     || !cold.gpu_resource_reads.is_empty()
             })

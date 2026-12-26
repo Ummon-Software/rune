@@ -265,7 +265,7 @@ impl CxCore {
         }
         let mut reads = self.layout_reads.borrow_mut();
         for read in other.layout_reads.into_inner() {
-            layout_read::note_read_at(&mut reads, &read.key, read.same, read.at);
+            layout_read::note_read_entry(&mut reads, read);
         }
     }
 

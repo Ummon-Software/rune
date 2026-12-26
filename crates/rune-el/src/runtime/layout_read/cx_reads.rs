@@ -140,4 +140,12 @@ impl<S> Cx<S> {
     pub fn anchor_placement(&self, key: &str) -> Option<(crate::Side, crate::Align)> {
         self.core.anchor_placement(key)
     }
+
+    /// Caret rectangle `[x, y, w, h]` in local points relative to the mounted rich text
+    /// element `key`'s border box top-left, settling within the same commit when layout changes.
+    #[cfg_attr(debug_assertions, track_caller)]
+    #[inline(always)]
+    pub fn text_caret(&self, key: &str, byte: usize, affinity: crate::TextAffinity) -> Option<[f32; 4]> {
+        self.core.text_caret(key, byte, affinity)
+    }
 }

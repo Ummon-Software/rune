@@ -638,6 +638,7 @@ fn report_miss(key: &str, same_version: bool, same_provided: bool, reads: &Reads
             Read::Layout(k, _) | Read::LayoutWith(k, _, _) => format!("layout {k}"),
             Read::Caret(k, _) => format!("caret {k}"),
             Read::AnchorPlacement(k, _) => format!("anchor_placement {k}"),
+            Read::TextCaret(q, _) => format!("text_caret {}:{}", q.key, q.byte),
             Read::Selection(_) => "selection".into(),
             Read::FieldSelection(k, _) => format!("field_selection {k}"),
             Read::TouchSelection(_) => "touch_selection".into(),

@@ -301,6 +301,27 @@ impl KeyIndex {
         }).min()
     }
 
+    /// First node `selector` picks in `tree` that satisfies `pred`.
+    #[doc(hidden)] pub fn first_where_tree(
+        &self,
+        tree: &types::TreeState,
+        selector: &str,
+        mut pred: impl FnMut(usize) -> bool,
+    ) -> Option<usize> {
+        tails(selector).filter_map(|key| {
+            let mut i = *self.keys.get(&hash(key))?;
+            while i != NONE {
+                let idx = i as usize;
+                let n = tree.node(idx);
+                if crate::flight::selects(selector, &n.path, n.key.as_deref()) && pred(idx) {
+                    return Some(idx);
+                }
+                i = self.next_key[idx];
+            }
+            None
+        }).min()
+    }
+
     /// The nodes keyed exactly `key`, in order.
     #[doc(hidden)] pub fn keyed<'a>(&'a self, nodes: &'a [Node], key: &'a str) -> impl Iterator<Item = usize> + 'a {
         let first = self.keys.get(&hash(key)).copied().filter(|&i| i != NONE);
@@ -392,6 +413,20 @@ impl KeyIndex {
         (n.key.as_deref().is_some_and(|key| tails(selector).any(|t| t == key))
             && crate::flight::selects(selector, &n.path, n.key.as_deref())
             && node_in_scope_tree(tree, i, scope))
+            .then_some(i)
+    })
+}
+
+/// First node `selector` picks in `tree` that satisfies `pred`, by scanning `tree`.
+#[doc(hidden)] pub fn scan_first_where_tree(
+    tree: &types::TreeState,
+    selector: &str,
+    mut pred: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    tree.walk_nodes().find_map(|(i, n)| {
+        (n.key.as_deref().is_some_and(|key| tails(selector).any(|t| t == key))
+            && crate::flight::selects(selector, &n.path, n.key.as_deref())
+            && pred(i))
             .then_some(i)
     })
 }
