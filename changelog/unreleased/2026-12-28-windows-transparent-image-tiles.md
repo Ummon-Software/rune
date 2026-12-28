@@ -1,0 +1,1 @@
+- On Windows, transparent areas of images and SVGs no longer show solid blocks or speckles on D3D12 drivers that misread empty texture tiles in the default sRGB blending mode.

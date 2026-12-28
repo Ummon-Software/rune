@@ -14,6 +14,8 @@
 
 mod buffer;
 pub mod health;
+#[cfg(target_os = "windows")]
+mod image;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
@@ -152,6 +154,18 @@ impl Staging {
     /// Stages a write of full-width rows of `texture` from row `y`. `rows` holds them tightly
     /// packed; its length is a whole number of rows.
     pub fn write_texture_rows(&self, texture: &wgpu::Texture, y: u32, rows: &[u8]) {
+        self.write_rows::<false>(texture, y, rows);
+    }
+
+    /// An RGBA8 image atlas drawn with sRGB blending. Its shader discards RGB at zero
+    /// alpha before filtering, so the staging copy can guard empty Windows texture tiles.
+    #[cfg(target_os = "windows")]
+    pub fn write_srgb_image_rows(&self, texture: &wgpu::Texture, y: u32, rows: &[u8]) {
+        debug_assert_eq!(texture.format(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        self.write_rows::<true>(texture, y, rows);
+    }
+
+    fn write_rows<const SRGB_IMAGE: bool>(&self, texture: &wgpu::Texture, y: u32, rows: &[u8]) {
         let row = texture.width() * texture.format().block_copy_size(None).expect("a color format");
         let count = (rows.len() / row as usize) as u32;
         if count == 0 { return; }
@@ -167,10 +181,16 @@ impl Staging {
         let padded = u64::from(row).next_multiple_of(ROW_ALIGN);
         let size = padded * u64::from(count);
         let (src, at) = s.stage(size, ROW_ALIGN, self, |view| {
-            if padded == u64::from(row) { return view.copy_from_slice(&rows[..size as usize]); }
+            if !SRGB_IMAGE && padded == u64::from(row) { return view.copy_from_slice(&rows[..size as usize]); }
             for (r, line) in rows.chunks_exact(row as usize).enumerate() {
                 let start = r * padded as usize;
-                view.slice(start..start + line.len()).copy_from_slice(line);
+                let mut dst = view.slice(start..start + line.len());
+                #[cfg(target_os = "windows")]
+                if SRGB_IMAGE && (y as usize + r).is_multiple_of(image::TILE_HEIGHT) {
+                    image::copy_tile_tops(&mut dst, line);
+                    continue;
+                }
+                dst.copy_from_slice(line);
             }
         });
         s.pending.push(Pending { src, offset: at, size,

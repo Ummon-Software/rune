@@ -33,6 +33,9 @@ pub(super) struct Uploads {
     srgb: Option<(bool, bool, [u32; 2])>,
     /// `Staging::lost` as last seen by `prepare` and by `upload_images`.
     lost: (u64, u64),
+    /// Whether the resident image pages carry the sRGB zero-tile workaround.
+    #[cfg(target_os = "windows")]
+    image_srgb: bool,
     /// The paint the next `prepare`'s instances come from, and which of them alone changed
     /// since the last `prepare` of that paint (`Renderer::next_instances`).
     next: Option<(u64, Option<Vec<u32>>)>,
@@ -49,6 +52,7 @@ pub(super) struct Uploads {
 impl Default for Uploads {
     fn default() -> Uploads {
         Uploads { staging: None, frame_writes: None, instances: Vec::new(), batched: false, has_layers: false, viewport: AtomicU64::new(u64::MAX), srgb: None, lost: (0, 0), next: None, held_paint: None, patched: false,
+            #[cfg(target_os = "windows")] image_srgb: false,
             #[cfg(test)] globals_writes: 0, #[cfg(test)] batch_runs: 0 }
     }
 }
@@ -130,10 +134,17 @@ impl Renderer {
     }
 
     /// Writes rows `y0..y1` of `texture` from its tightly packed CPU copy `data`.
-    fn write_rows(staging: &Staging, texture: &wgpu::Texture, data: &[u8], (y0, y1): (u32, u32)) {
+    fn write_rows(&self, staging: &Staging, texture: &wgpu::Texture, data: &[u8], (y0, y1): (u32, u32)) {
         if y1 <= y0 { return; }
         let row = texture.width() * texture.format().block_copy_size(None).unwrap();
-        staging.write_texture_rows(texture, y0, &data[(y0 * row) as usize..(y1 * row) as usize]);
+        let rows = &data[(y0 * row) as usize..(y1 * row) as usize];
+        // Only image_texel's sRGB branch ignores hidden RGB for both straight pixels
+        // and premultiplied mips. Linear blending reads premultiplied texels verbatim.
+        #[cfg(target_os = "windows")]
+        if self.srgb_blend && texture.format() == wgpu::TextureFormat::Rgba8UnormSrgb {
+            return staging.write_srgb_image_rows(texture, y0, rows);
+        }
+        staging.write_texture_rows(texture, y0, rows);
     }
 
     /// Uploads changed rows of the runtime's image atlas (`El::pixels`), creating its texture on
@@ -143,7 +154,14 @@ impl Renderer {
         let staging = self.uploads.staging(device, queue);
         if staging.lost() != self.uploads.lost.1 {
             self.uploads.lost.1 = staging.lost();
-            for page in &mut images.pages { page.dirty = Some((0, page.height)); }
+            images.invalidate();
+        }
+        // A blend switch keeps the GPU textures. Restore the original RGB when
+        // switching to linear blending, or guard the tiles when switching back.
+        #[cfg(target_os = "windows")]
+        if self.uploads.image_srgb != self.srgb_blend {
+            self.uploads.image_srgb = self.srgb_blend;
+            images.invalidate();
         }
         let mut changed = self.images.len() != images.pages.len();
         self.images.resize_with(images.pages.len(), || None);
@@ -161,7 +179,7 @@ impl Renderer {
                 page.dirty = Some((0, page.height));
             }
             let Some(rows) = page.dirty.take() else { continue };
-            Self::write_rows(&staging, &self.images[index].as_ref().unwrap().0, &page.data, rows);
+            self.write_rows(&staging, &self.images[index].as_ref().unwrap().0, &page.data, rows);
         }
         if changed { self.images_changed(); }
         self.refresh_layer_bindings(device);
@@ -279,7 +297,7 @@ impl Renderer {
         self.lcd_frame = self.lcd_ready(device, atlas.lcd_wanted) && atlas.lcd;
         if let Some(rows) = atlas.dirty.take() {
             atlas.rows_uploaded(0, rows);
-            Self::write_rows(&staging, &self.atlas, &atlas.data, rows);
+            self.write_rows(&staging, &self.atlas, &atlas.data, rows);
         }
         let mut atlas_changed = self.atlas_pages.len() > atlas.pages.len();
         self.atlas_pages.truncate(atlas.pages.len());
@@ -293,7 +311,7 @@ impl Renderer {
             }
             if let Some(rows) = atlas.pages[index].dirty.take() {
                 atlas.rows_uploaded(index + 1, rows);
-                Self::write_rows(&staging, &self.atlas_pages[index].0, &atlas.pages[index].data, rows);
+                self.write_rows(&staging, &self.atlas_pages[index].0, &atlas.pages[index].data, rows);
             }
         }
         if atlas_changed { self.images_changed(); }
